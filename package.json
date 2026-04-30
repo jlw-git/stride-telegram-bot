@@ -1,0 +1,19 @@
+{
+  "name": "stride-telegram-bot",
+  "version": "0.1.0",
+  "description": "Stride — AI Health Coach as a Telegram bot",
+  "type": "module",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js",
+    "dev": "node --watch bot.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "grammy": "^1.30.0",
+    "openai": "^4.104.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,135 @@
+// Parse Stride's ```json ... ``` Week Card block out of an assistant message,
+// format it as a Telegram-friendly text card, and build a calendar .ics file.
+
+const JSON_BLOCK_RE = /```json\s*(\{[\s\S]*?\})\s*```/;
+const ONBOARD_RE = /ONBOARD_COMPLETE:\s*(\{[\s\S]*?\})/;
+// `[BTN: ...]` markers (plan 013 / DT16) for inline-keyboard quick replies.
+// Each on its own line. Cap label at ~50 chars so the rendered button is
+// readable; longer labels get truncated with an ellipsis.
+const BTN_RE = /^[ \t]*\[BTN:\s*([^\]]+)\][ \t]*$/gm;
+const BUTTON_LABEL_MAX = 50;
+
+export function extract(text) {
+  const cardMatch = text.match(JSON_BLOCK_RE);
+  const onboardMatch = text.match(ONBOARD_RE);
+
+  let card = null;
+  if (cardMatch) {
+    try { card = JSON.parse(cardMatch[1]); } catch { /* malformed — skip */ }
+  }
+
+  let onboard = null;
+  if (onboardMatch) {
+    try { onboard = JSON.parse(onboardMatch[1]); } catch { /* skip */ }
+  }
+
+  const buttons = [];
+  for (const m of text.matchAll(BTN_RE)) {
+    let label = m[1].trim();
+    if (label.length > BUTTON_LABEL_MAX) {
+      label = label.slice(0, BUTTON_LABEL_MAX - 1) + "…";
+    }
+    if (label) buttons.push(label);
+  }
+
+  // Strip all three from the visible reply.
+  const cleaned = text
+    .replace(JSON_BLOCK_RE, "")
+    .replace(ONBOARD_RE, "")
+    .replace(BTN_RE, "")
+    .replace(/\n{3,}/g, "\n\n") // collapse blank lines left by stripped buttons
+    .trim();
+
+  return { card, onboard, buttons, cleaned };
+}
+
+export function formatCard(card) {
+  return [
+    `🌿 *Your week ahead*`,
+    ``,
+    `*Activity:* ${card.activity}`,
+    `*Duration:* ${card.duration}`,
+    `*When:* ${card.day}, ${card.time}`,
+    `*Where:* ${card.location}`,
+    ``,
+    `_${card.benefit}_`,
+  ].join("\n");
+}
+
+// Build an .ics file as a UTF-8 Buffer. Day/time parsing is best-effort:
+// expects card.day like "Tuesday" and card.time like "7pm" or "7:30pm".
+export function buildIcs(card) {
+  const start = nextOccurrence(card.day, card.time);
+  if (!start) return null;
+  const end = new Date(start.getTime() + 30 * 60 * 1000);
+
+  const dt = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const uid = `stride-${start.getTime()}@stride.local`;
+
+  const ics = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Stride//Health Coach//EN",
+    "BEGIN:VEVENT",
+    `UID:${uid}`,
+    `DTSTAMP:${dt(new Date())}`,
+    `DTSTART:${dt(start)}`,
+    `DTEND:${dt(end)}`,
+    `SUMMARY:${card.activity} (Stride)`,
+    `DESCRIPTION:${card.benefit}`,
+    `LOCATION:${card.location}`,
+    "BEGIN:VALARM",
+    "ACTION:DISPLAY",
+    "TRIGGER:-PT30M",
+    `DESCRIPTION:Reminder: ${card.activity}`,
+    "END:VALARM",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+
+  return Buffer.from(ics, "utf8");
+}
+
+// Resolve a Week Card's day + time strings into a concrete Date in local time.
+// Handles literal day names ("Tuesday"), and the relative shorthands the LLM
+// often emits ("Today", "Tonight", "Tomorrow"). Time can be a single value
+// ("7pm", "7:30pm") or a range ("7-9pm", "7:30-8:30pm") — the start is used.
+// Returns null if either is unparseable. (Plan 009)
+export function nextOccurrence(dayName, timeStr) {
+  if (!dayName || !timeStr) return null;
+  const dayKey = dayName.toLowerCase().trim();
+
+  const now = new Date();
+  const target = new Date(now);
+
+  if (dayKey === "today" || dayKey === "tonight") {
+    // No date adjustment — keep today.
+  } else if (dayKey === "tomorrow") {
+    target.setDate(now.getDate() + 1);
+  } else {
+    const days = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+    const targetDay = days.indexOf(dayKey);
+    if (targetDay === -1) return null;
+    const diff = (targetDay - now.getDay() + 7) % 7 || 7;
+    target.setDate(now.getDate() + diff);
+  }
+
+  // Time: capture start of an optional range (e.g. "7-9pm" → 7pm). The am/pm
+  // attaches to the *end* of the whole expression, so we infer it for the start.
+  const m = timeStr.match(
+    /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:[-–]\s*\d{1,2}(?::\d{2})?\s*(am|pm)?)?/i,
+  );
+  if (!m) return null;
+  let h = parseInt(m[1], 10);
+  const min = m[2] ? parseInt(m[2], 10) : 0;
+  const ampm = (m[3] || m[4] || "").toLowerCase();
+  if (ampm === "pm" && h < 12) h += 12;
+  if (ampm === "am" && h === 12) h = 0;
+
+  target.setHours(h, min, 0, 0);
+
+  // For "today/tonight" cases, if the parsed time is already in the past,
+  // we don't push to tomorrow — the user explicitly said today/tonight.
+  // The reminder/check-in scheduler handles past times safely.
+  return target;
+}

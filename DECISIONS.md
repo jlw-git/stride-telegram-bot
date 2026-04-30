@@ -1,0 +1,582 @@
+# Stride — Product Decision Log
+
+A record of the product and architectural decisions behind the Telegram bot, with the lineage that came from the earlier web prototype.
+
+**Numbering:**
+
+- **D2–D40** were made during the web-prototype era (`../stride-prototype/`). Decisions ported here are the ones that still shape product behavior in the Telegram bot. The prose has been re-edited for the bot's context; the original full decisions live in `../stride-prototype/DECISIONS.md` (frozen).
+- **DT1+** are decisions made for the Telegram bot specifically.
+- Web-prototype decisions that don't apply to the bot (single-file architecture, sql.js, Cloudflare Worker, design palette, quick-reply pills as DOM elements, etc.) are not duplicated here. See PRD.md §6 "Frozen" for the full skip list.
+
+---
+
+## Carried over from the web prototype
+
+These decisions were validated in the web-prototype phase and remain load-bearing in the bot. Re-litigating them would mean re-doing user testing the web app already did.
+
+### D3: Clarify ambiguous replies instead of assuming
+
+**Context:** User testing showed that "walk" (when both an evening walk and a lunchtime walk were on offer) caused Stride to pick one arbitrarily, and "9pm" without a day caused Stride to assume Wednesday.
+
+**Decision:** Always clarify. The system prompt explicitly tells the model: if a reply matches multiple options, ask which one; if day or time is missing, ask for the missing detail.
+
+**Why this lives on:** A wrong assumption *is* a barrier (3B) — the user has to correct it. A clarifying question is friction-reducing, not friction-adding.
+
+**In the bot:** Encoded in `SOUL.md` Stage 2 rules.
+
+---
+
+### D4: Time suggestions must match activity context
+
+**Context:** A user picked "lunchtime walk" but Stride suggested 7pm and 8pm. Trust eroded immediately.
+
+**Decision:** Hard-code time bands per activity type in the system prompt: lunchtime = 12–1pm, evening = 7–9pm, morning = 7–9am.
+
+**Why this lives on:** Coherence is table stakes for a coach. If the agent contradicts the user's own preference, nothing else in the conversation matters.
+
+**In the bot:** Encoded in `SOUL.md` Stage 2 rules.
+
+---
+
+### D5: Event suggestion appears automatically after the Week Card
+
+**Context:** Original design had the event suggestion appear only after the user replied to the Week Card. User testing showed people see the card, save the calendar event, and close the app — no second message ever comes.
+
+**Decision:** Bundle the event suggestion into the same response as the Week Card. No user action required.
+
+**Why this lives on:** A trigger that depends on a user action that doesn't happen is invisible. Proactive > reactive for this slot.
+
+**In the bot:** Not yet implemented (PRD §6 Roadmap). When ported, the event link will land in the same Telegram message as the Week Card text, before the `.ics` attachment.
+
+---
+
+### D6: Single inline link for events — no separate CTA
+
+**Context:** Two links (event name + "Sign up here") looked cluttered and promotional.
+
+**Decision:** Single inline link on the event name. Conversational tone: *"HPB is running a free [Healthy 365 Walk](url) at Our Tampines Hub this Saturday..."*
+
+**Why this lives on:** Two links = a decision (a barrier). One link, embedded naturally, feels like a helpful mention. A separate CTA breaks the coaching voice and reads like marketing.
+
+**In the bot:** Will use Telegram inline-link Markdown when the event suggestion ships.
+
+---
+
+### D7: Add to Calendar via .ics download
+
+**Context:** The Week Card needs to translate the commitment into a real calendar event with a reminder.
+
+**Decision:** `.ics` only. Universal across Apple Calendar, Google Calendar, Outlook. Includes 30-min `VALARM`. Google Calendar deep links were cut — one clear action beats a choice between two.
+
+**Why this lives on:** Same logic in Telegram: `.ics` works on every device the user might be on, no sign-in required. The bot attaches it as a Telegram document after the formatted Week Card message.
+
+**In the bot:** `weekCard.buildIcs()` (`weekCard.js:45`).
+
+---
+
+### D11: Adaptive tone rules — streaks, skips, gaps
+
+**Context:** With activity history, the model can adapt how it opens a check-in.
+
+**Decision:** Rule-based mapping with four states:
+- **Streak (2+):** Brief celebration. *"Three weeks running — you're building a rhythm!"*
+- **Recent skip:** Lower the bar. Suggest shorter/easier. Never mention the skip.
+- **First time / no history:** Default opener.
+- **Gap (2+ weeks inactive):** Extra warmth. *"Great to see you back!"*
+
+**Why this lives on:** Explicit rules are debuggable, testable, predictable. ML sentiment models could produce tone-deaf results (e.g. congratulating after a skip). Deterministic > probabilistic for a coaching product.
+
+**In the bot:** Not yet implemented — depends on building an activity ledger (PRD §6 Roadmap). When implemented, the streak/skip/gap state will be summarised in `USER.md` "Notes" or a new section, so the model picks it up via the standard system-prompt assembly.
+
+---
+
+### D13: Merge Stages 3–5 into a single response
+
+**Context:** After the model confirmed the day/time and stated the benefit, the user had no reason to reply. The original Stage 5 (Week Card) required a reply that wouldn't come.
+
+**Decision:** Once day and time are locked in, deliver Confirm + Benefit + Week Card + Event Suggestion in one response.
+
+**Why this lives on:** A flow that requires a reply the user won't send is broken. Collapsing 5 stages to 3 keeps every payoff but removes the dead-end turn.
+
+**In the bot:** Encoded in `SOUL.md` Stage 3 rules. The bot's Telegram-side rendering reflects this: a single LLM turn produces the visible reply, the Week Card message, and the `.ics` attachment.
+
+---
+
+### D19: Conversational completion over a "Done" button
+
+**Context:** The web app's Week Card had two buttons (Add to Calendar + Done). Two issues: (1) decision paralysis at the commitment moment; (2) a "Done" button turns a coach into a task tracker.
+
+**Decision:** Single CTA on the Week Card (calendar). On return after the scheduled date, the model asks *"Did you do your [activity]?"* and the user replies naturally. Completion is a coaching moment, not a checkbox.
+
+**Why this lives on:** Hick's Law — fewer choices, faster decisions. And conversation-first identity — the coach asks; the dashboard doesn't.
+
+**In the bot:** Not yet implemented (PRD §6 Roadmap). Will require the model to detect "this user had a goal scheduled for a date that's now past" — likely via a Notes line in `USER.md` capturing the most recent goal and date.
+
+---
+
+### D22 → D23: Conversational onboarding over upfront modal
+
+**Context:** D22 collected profile (name, neighbourhood, interests) via a modal before the chat started. After living with it for a sprint, that approach front-loaded logistics before the user had felt any of the coach's personality. The first thing users should experience is warmth, not form fields.
+
+**Decision (D23):** No upfront form. Chat starts immediately. The coach introduces itself in chat and asks for name → neighbourhood → interests as 3 quick exchanges, then proceeds to Stage 1.
+
+**Why this lives on:** First impressions / progressive disclosure. Each question is asked when context makes it relevant.
+
+**In the bot:** The model checks whether `USER.md` Profile fields are blank (per `SOUL.md` instructions). If yes, it onboards conversationally. The model emits `ONBOARD_COMPLETE: {...}` at the end; the bot strips it and writes to `USER.md`. (Same mechanism as the web app's `ONBOARD_COMPLETE` marker.)
+
+---
+
+### D24: Activity-centric reminders over weekly check-in day
+
+**Context:** A "preferred check-in day" preference (e.g. "every Monday at 8am") felt like an obligation in user testing. *"When should I check in with you each week?"* implies a recurring chore; *"if you miss a week"* implies failure. Both contradict the no-shaming philosophy.
+
+**Decision:** No weekly check-in day concept. Reminders, when they exist, are tied to the activity the user chose — not an arbitrary day of the week.
+
+**Why this lives on:** Activity-centric framing makes every touchpoint feel like support rather than surveillance. The user chose the activity; reminders about that activity feel earned.
+
+**In the bot:** No automated reminders are scheduled today (the Cloudflare Worker pipeline didn't port). The `.ics` reminder (D7) covers this for committed users. If we add scheduled nudges later, they'll be tied to the activity, not a check-in day.
+
+---
+
+### D32: Change-of-mind support at every stage
+
+**Context:** Users wanted to revise the day/time/activity after the Week Card was already shown. The web app's strict state machine (in demo mode) and the lack of a system-prompt instruction (in API mode) blocked these revisions.
+
+**Decision:** The system prompt explicitly tells the model to accommodate changes at any stage — including after the Week Card — and regenerate the card with updated details.
+
+**Why this lives on:** The plan should feel like the user's, not the coach's. A real coach would happily adjust.
+
+**In the bot:** Encoded in `SOUL.md` ("Change of mind: at ANY stage, accommodate cheerfully...").
+
+---
+
+### D36 (updated by D40): Safety guardrails in the system prompt
+
+**Context:** Without explicit boundaries, the model can drift into medical advice, eating-disorder territory, off-topic chat, or fail to handle distress signals.
+
+**Decision:** Add a SAFETY GUARDRAILS section to the system prompt with seven rules:
+
+1. Scope boundary: wellness coach, not doctor / therapist / dietitian.
+2. Medical referral: acknowledge pain or injury, suggest healthcare professional.
+3. Crisis escalation: empathy + verified Singapore resources, stop coaching. **Numbers updated by D40.**
+4. No diet, weight, or body-composition advice.
+5. Experiential benefits only — no clinical claims.
+6. Off-topic redirection.
+7. No opinions on politics, religion, or controversial topics.
+
+**Why this lives on:** Health-adjacent products have a duty of care. Guardrails keep Stride helpful within scope and escalate situations it's not qualified to handle.
+
+**In the bot:** Encoded in `SOUL.md` "Boundaries" section.
+
+---
+
+### D37: Quick-reply pills for bounded choices
+
+**Context:** User feedback that typing every answer (interests, day, time) felt tedious for closed-ended questions. Modality should match question type — bounded UI for bounded choices, typed input for open-ended ones.
+
+**Decision (web app):** Render tappable pill buttons inline in the chat after Stride asks a bounded question. Single-select for activity/day/time; multi-select for interests.
+
+**Why this lives on (conceptually):** Hick's Law — visible options with one-tap selection are faster than recalling and typing. The coach still leads; pills are the response mechanism.
+
+**In the bot:** Not yet implemented. Telegram's equivalent is **inline keyboards** (`reply_markup` with `InlineKeyboardButton`s). When ported, the bot will:
+
+- Detect bounded questions in the model's output (likely via markers like `[CHOICES: Mon | Wed | Sat]`).
+- Render those as inline keyboard buttons.
+- On tap, send the chosen text back as the user's reply.
+
+This is a Telegram-native re-implementation of D37, not a port of the DOM-based web version.
+
+---
+
+### D40: Crisis hotline correction + client-side pre-filter
+
+**Context:** A pre-launch audit found two safety-critical problems with the original D36 crisis block: (1) wrong numbers (`SOS 1-767`, `IMH 6389-2222`, and a US text-line `741741`); (2) the system prompt was the only line of defense — a single hallucination or jailbreak could leave a distressed user without verified resources.
+
+**Decision:**
+
+1. **Numbers corrected** to **Samaritans of Singapore — call 1767 or WhatsApp 9151 1767** and **mindline — call 1771** (national mental-health helpline). mindline replaces the IMH 6389 2222 reference because it's the national-level emotional-support service.
+2. **Add a deterministic regex pre-filter** that runs before the LLM call. If matched, the bot replies with a hardcoded message containing the verified resources and skips the LLM entirely.
+
+**Why this lives on:** Defense in depth. Safety-critical resource lists should be verified against an authoritative SG source. For the highest-stakes moments in the product, deterministic logic sits in front of probabilistic logic so a single model failure can't silently become a user-safety failure.
+
+**In the bot:** `crisisFilter.js` exports the regex and response (verbatim port from `../stride-prototype/index.html:2135`). `bot.js` short-circuits the message handler before any LLM work. The exchange is logged to `MEMORY.md` with a `[CRISIS_FILTER_TRIGGERED]` marker.
+
+---
+
+## Telegram-bot-specific decisions
+
+### DT1: Telegram bot as the active product, web prototype frozen
+
+**Context:** The web prototype (`../stride-prototype/`) shipped 7+ sprints and validated the core experience (3-stage flow, Week Card, .ics, safety guardrails). It became too much of a single-page app to keep evolving cleanly. Telegram offers lower friction (no install, no sign-in) and matches how Singapore residents already chat.
+
+**Options Considered:**
+
+1. Keep both alive in parallel — web app for desktop, Telegram for mobile. Two codebases, two PRDs.
+2. Pause the web app, develop on Telegram only. Web app stays as a frozen reference.
+3. Port everything to Telegram, archive the web app entirely.
+
+**Decision:** Option 2. Pause the web app; the Telegram bot is the active product. The web app's PRD/DECISIONS become frozen reference docs (banner added at the top of each). The bot inherits its own PRD.md and DECISIONS.md, with carried-over decisions re-edited for the bot context.
+
+**Framework:** Single source of truth + active development principle. The PRD belongs where development is happening. Two parallel PRDs guarantee drift; one PRD per active product is honest about where decisions get made.
+
+**Outcome:** This file. PRD.md. AGENTS.md / SOUL.md / README.md updated to point at the local PRD instead of `../stride-prototype/PRD.md`. Plan 004 captures the pivot.
+
+**Trade-off acknowledged:** If the web app ever resumes active development, the directionality of this dependency inverts again. That's a future problem; for now, freezing the upstream is the cheapest move.
+
+---
+
+### DT2: OpenRouter over direct Anthropic SDK
+
+**Context:** The web prototype uses Anthropic's API directly (originally browser-direct, later via Cloudflare Worker proxy). For the bot, we wanted the option to swap models without code changes, and to use a free model during early iteration so dev runs cost nothing.
+
+**Options Considered:**
+
+1. Direct Anthropic SDK + Sonnet 4.6 (matches the web app exactly).
+2. OpenRouter via the `openai` SDK with a custom `baseURL`.
+3. Direct calls to multiple providers (Anthropic, OpenAI, etc.).
+
+**Decision:** Option 2. OpenRouter is OpenAI-compatible — same SDK, same call shape, single API key — but lets us swap models by changing `OPENROUTER_MODEL` in `.env`. Default `nvidia/nemotron-3-nano-30b-a3b:free` (free tier: 20 req/min, 200 req/day across all `:free` models). Switch to a paid model (e.g. `anthropic/claude-sonnet-4.6`) by changing one env var.
+
+**Framework:** Optionality at low cost. The free tier removes a barrier to iteration (no credit-card anxiety during early testing). The single API surface means model swaps are config, not code.
+
+**Outcome:** `bot.js` uses `openai` SDK pointed at `https://openrouter.ai/api/v1`. Plan 002 captures the swap.
+
+**Known limitation:** the free model is much weaker than Sonnet 4.6 at structured output (Week Card JSON, ONBOARD_COMPLETE format) and tone fidelity. We'll likely move to a paid OpenRouter model before public launch.
+
+---
+
+### DT3: 4-file system prompt assembly (AGENTS / SOUL / USER / MEMORY)
+
+**Context:** The web app builds the system prompt in code (`buildBaseSystemPrompt()` in `index.html`). For the bot, we wanted personality, user state, and conversation log as separately editable, human-readable files — both for our own sanity and so future IDE assistants (Cursor, etc.) can pick up workspace rules from `AGENTS.md`.
+
+**Options Considered:**
+
+1. Keep the function-built system prompt (port of `buildBaseSystemPrompt()`).
+2. Single big `prompt.md` template with placeholders.
+3. Four files — one per role — concatenated at request time.
+
+**Decision:** Option 3. `AGENTS.md` (workspace rules, shared) + `SOUL.md` (personality, shared) + `sessions/<chatId>/USER.md` (per-chat profile + notes) + `sessions/<chatId>/MEMORY.md` (per-chat conversation log). `prompts.js` reads and concatenates them on every call.
+
+**Framework:** Separation of concerns. Each file has one audience and one update cadence. Personality changes touch SOUL only; user data lives in USER; conversation history is MEMORY's job. This also makes the bot's "memory" inspectable — open the markdown file, read what the bot remembers.
+
+**Outcome:** Plan 002 captures the refactor. `chatStore.js` handles per-chat I/O; `prompts.js` assembles. About 8.9KB per request — well within any model's context.
+
+---
+
+### DT4: Per-chat folder layout (multi-user from the start)
+
+**Context:** The web app is single-user (one browser, one `localStorage`). For the bot, we expect multiple Telegram chats. A single shared `USER.md` / `MEMORY.md` would either limit us to one user or cause data collision.
+
+**Options Considered:**
+
+1. Single-user mode (gated by `ALLOWED_USER_IDS` to one Telegram ID).
+2. Per-chat folders: `sessions/<chatId>/USER.md`, `sessions/<chatId>/MEMORY.md`, `sessions/<chatId>/memory/YYYY-MM-DD.md`.
+3. Shared `USER.md` keyed by chatId internally (one file, multiple sections).
+
+**Decision:** Option 2. One folder per chat; the assembly layer reads from the right path based on `ctx.chat.id`. About 15 minutes more code than single-user; no rework needed when we open up.
+
+**Framework:** Build for the actual product shape, not the demo shape. Singapore-launch readiness implies more than one user. A flat per-chat layout is also the easiest thing to migrate to a database later if/when we hit ~50 active users (PRD §5.3).
+
+**Outcome:** `chatStore.js` builds `sessions/<chatId>/` paths. Plan 002 covers it. `.gitignore` excludes `sessions/*/` so chat data never lands in git.
+
+---
+
+### DT5: Lazy daily memory rollover
+
+**Context:** `MEMORY.md` accumulates exchanges. Without a boundary, it would grow forever and balloon the system prompt over time.
+
+**Options Considered:**
+
+1. Cron-based rollover at midnight (would need a scheduler).
+2. Lazy rollover on each incoming message (check date stamp).
+3. Cap by message count, not by date.
+
+**Decision:** Option 2. Each `MEMORY.md` opens with `<!-- started: YYYY-MM-DD -->`. On every incoming message, `chatStore.rolloverIfNewDay()` compares that date to today; if different, the file is renamed to `memory/<that-date>.md` and a fresh `MEMORY.md` starts. No scheduler needed.
+
+**Framework:** Avoid background processes for prototype-scale infra. Lazy checks fire only when the bot is being used anyway, which is exactly when freshness matters.
+
+**Outcome:** `chatStore.rolloverIfNewDay()`. Plan 002.
+
+---
+
+### DT6: Memory truncation at read time, not write time
+
+**Context:** `MEMORY.md` is the daily journal — we want the full file on disk for archive value. But sending the whole thing to the model on every turn would balloon the prompt on chatty days.
+
+**Options Considered:**
+
+1. Cap MEMORY.md on write (drop oldest exchanges as new ones arrive).
+2. Cap at read time when assembling the prompt; on-disk file untouched.
+3. Per-byte cap rather than per-exchange cap.
+
+**Decision:** Option 2 — read-time truncation. Default 20 exchanges. The prompt includes a visible note: *"[N earlier exchanges from today omitted from this prompt]"*, so the model knows it doesn't have full visibility and won't confidently contradict an earlier turn.
+
+**Framework:** Different audiences, different concerns. The on-disk file is for the user (and tomorrow's archive). The prompt-time view is for the model. They shouldn't be the same view.
+
+**Outcome:** `chatStore.truncateMemoryForPrompt()` and `readMemoryForPrompt()`. Plan 003.
+
+---
+
+### DT7: Crisis pre-filter ported verbatim from the web app
+
+**Context:** D40 added a deterministic regex crisis filter to the web app. The bot needs the same defense in depth — even more so on the free OpenRouter model, which is weaker than Sonnet at honoring SAFETY GUARDRAILS.
+
+**Options Considered:**
+
+1. Re-design the regex for Telegram (different idioms, different casing patterns).
+2. Port verbatim from `index.html:2135`. Same regex, same response copy, same emoji.
+3. Replace with an ML classifier.
+
+**Decision:** Option 2. Verbatim port. The web app's regex was built carefully (positives validated, negatives ruled out) and the corrected SG hotlines (D40) are the canonical resources. Diverging would mean re-doing that validation.
+
+**Framework:** Don't fork validated safety logic. If both products need it, both products use the same code path.
+
+**Outcome:** `crisisFilter.js`. Tested against the same positive/negative cases as the web app. Plan 003.
+
+---
+
+### DT16: Inline-keyboard quick-replies in the conversation flow (D37 evolved)
+
+**Context:** D37 (web prototype) introduced tappable pills for bounded choices: activity selection, day, time, interests. The pills lived in DOM and needed a state machine. The Telegram bot has no DOM, so the equivalent is **Telegram inline keyboards** with `reply_markup`. The challenge: how does the LLM tell the bot which messages should render as buttons?
+
+**Options Considered:**
+
+1. **Numbered-list heuristic.** Parse any `1. ... 2. ... 3. ...` patterns in the model's reply and render as buttons. Zero prompt change. **Brittle** — fires on instruction lists, change-log mentions, anything that uses numbered lists. Hard to predict where it'll misbehave.
+2. **Marker syntax — primary, no fallback.** Teach SOUL.md to emit `[BTN: <option text>]` lines for bounded choices. Parser strips them and renders. If the model fails to emit markers (more likely on free-tier nemotron), the message renders as plain text — text input still works. Graceful degradation.
+3. **Marker syntax + numbered-list fallback.** Belt-and-braces — try markers first, fall back to numbered-list parsing if no markers found. Less brittle than (1), but combines the failure modes of both.
+
+**Decision:** Option 2.
+
+The marker syntax: `[BTN: <label>]`, one per line. `weekCard.extract()` learns to also pull these out alongside the existing JSON-block and `ONBOARD_COMPLETE` parsing. Labels capped at 50 chars (rendered as ellipsis if longer) so they remain readable on mobile. SOUL.md gets a "Tappable choices" section explaining when to emit markers (Stage 1 activities, Stage 2 day, Stage 2 time, onboarding interests) and when not to (open-ended free text, Stage 3 Week Card, affirmations, crisis responses).
+
+**Callback flow:**
+
+- Each new keyboard increments `pick_turn` in `state.json` and stores `pending_choices: string[]`.
+- Buttons get `callback_data: "pick:<turn>:<index>"`.
+- On tap, `consumePendingChoice(chatId, turn, index)` checks the turn and returns the label (or null for stale taps).
+- Stale taps (turn mismatch — e.g. user scrolled up and tapped a button from three turns ago whose keyboard was still visible) get `"That choice has expired."` toast. No state pollution.
+- Fresh taps remove the source message's keyboard, echo `✓ <choice>`, and run the same `processUserText()` pipeline as if the user had typed it. The message handler was refactored into this shared function so typed input and tapped input go through identical code paths.
+
+**Why marker-only over hybrid (Option 3):** the failure mode of Option 2 is "message renders as text-only" — already a working state. The failure mode of Option 1's heuristic is "bot renders buttons we didn't intend" — actively confusing. Adding (1) as a fallback brings its failure mode in. Cleaner to have one explicit signal.
+
+**Why this works on weak models too:** the marker syntax is simple. Free-tier nemotron is more likely to fail on emitting it than Sonnet, but when it fails, the user gets a working text-only message rather than a broken UI. We've also explicitly documented BTN markers in both SOUL.md and the ONBOARDING_PREAMBLE so the model sees the syntax in two reinforcing places.
+
+**Framework:** Same as DT15 (profile menu) — match modality to action. Bounded choices → buttons. Open-ended replies → text. Both available always, and the user picks.
+
+**Outcome:** New `BTN_RE` and button extraction in `weekCard.extract()`. New `pending_choices` and `pick_turn` fields in `EMPTY_STATE`. New `setPendingChoices` and `consumePendingChoice` in `chatStore.js`. `bot.js` message-handler body refactored into `processUserText(ctx, chatId, userText)`. New `bot.callbackQuery(/^pick:\d+:\d+$/)`. SOUL.md gains a "Tappable choices" section. ONBOARDING_PREAMBLE in `prompts.js` updated to use BTN markers for the interests question. PRD §5.11 documents the system. Plan 013.
+
+**Future evolution:**
+
+- **Multi-select buttons** (e.g. for interests where the user wants Walking + Yoga + Cycling). Currently each tap is single-select. Multi-select requires per-chat "in-progress selection" state and a "Done" button to confirm. Defer until a real user testing scenario demands it.
+- **Keyboard removal on next text reply.** Currently the keyboard stays on old messages until tapped (and then gets removed via `editMessageReplyMarkup`). If the user types a reply instead of tapping, the keyboard stays on screen as a stale ghost. Could remove it on incoming text too, but it's harmless — `pick_turn` ensures a stale tap is rejected.
+
+---
+
+### DT15: Profile editing via inline keyboard menu
+
+**Context:** Users need a way to update their profile (name, neighbourhood, interests) without re-running onboarding from scratch. The conversational LLM flow can technically do this — *"actually, I'm in Pasir Ris now"* — but on weak free-tier models it's unreliable, and there's no structured persistence (the model doesn't write back to `USER.md` outside the initial `ONBOARD_COMPLETE` event).
+
+**Options Considered:**
+
+1. **Argument-based commands** like `/profile_name Alice`, `/profile_location Pasir Ris`. Simple, but reads as terminal-style and is ugly to type on mobile.
+2. **Conversational LLM** — let the model detect "update my X" and write the change. Unreliable on weak models, fragile parsing, no clean confirmation.
+3. **Inline-keyboard menu**. `/profile` shows the current profile with three edit buttons (Name, Neighbourhood, Interests) and a Done button. Tapping a button sets a per-chat `pending_action` flag; the user's next message updates the field and re-renders the menu. (D37 inline keyboards used for menu navigation only here, not for in-flow choices — that's DT16/plan 013.)
+
+**Decision:** Option 3.
+
+The flow:
+
+1. User sends `/profile` → bot shows current profile + inline keyboard.
+2. User taps "Edit Name" → bot edits the message in place to *"Send me your new name."* and sets `pending_action: "edit_name"` in `state.json`.
+3. User sends "Alice" → message handler sees `pending_action`, calls `applyPendingEdit`, writes new name to `USER.md`, clears `pending_action`, sends a fresh profile-menu message (so the inline keyboard is on the most recent message and tappable again).
+4. User taps "Done" → menu replaced with *"All saved 🌿"*. Pending action cleared (it was already null but defensive).
+
+`/interests` is a one-tap shortcut to step 2 + step 3 for the interests field — useful since interests change more often than the other fields.
+
+**Slash-command escape hatch:** typing any slash command (`/profile`, `/reset`, `/start`) bypasses the `pending_action` intercept (because grammy's `bot.command` runs before `bot.on("message:text")`). So a user who accidentally taps "Edit Name" but doesn't want to set a name can just type `/profile` to abandon and re-enter the menu.
+
+**Coupling with the structural onboarding gate (DT14):** `isNewUser()` was tightened in this same plan to require all three Profile fields, not just Name. This keeps the structural gate (DT14) on as long as the profile is incomplete — even if onboarding happened partly via `/profile` rather than the conversational flow. Both paths converge on the same "is this profile complete?" check.
+
+**Framework:** Match the modality to the action. Editing a structured field is bounded — perfect for inline-keyboard navigation. Free-text replies for the actual values keep the experience natural without forcing the user through a maze of buttons.
+
+**Outcome:** Two new commands (`/profile`, `/interests`), four new callback-query handlers (`edit_name`, `edit_location`, `edit_interests`, `profile_done`), one new module-level `applyPendingEdit()`, and one new format helper (`formatProfile`) in `bot.js`. Two new chatStore helpers (`readUserProfile`, `setPendingAction`/`clearPendingAction`) and the `EMPTY_STATE` extended with `pending_action`. `isNewUser()` rewritten to use `readUserProfile` and check all three fields. PRD §5.9 documents the commands. Plan 012.
+
+---
+
+### DT14: Structural onboarding gate
+
+**Context:** During testing on the free `nemotron-3-nano-30b-a3b:free` model, the reasoning trace from plan 007 revealed the model was offering activity options *before* it had collected name / neighbourhood / interests, then asking for those values midway through Stage 2. SOUL.md says onboarding (D22 → D23) must come strictly first when `USER.md` Profile is empty — but that instruction was buried inside the larger Conversation flow section, and the model treated it as a soft suggestion rather than a hard precondition. On strong models this is recoverable; on weak free-tier models it isn't.
+
+**Options Considered:**
+
+1. Strengthen the SOUL.md wording around onboarding ordering (soft prompt fix).
+2. Add a separate `SOUL_ONBOARDING.md` and swap the entire SOUL.md content when Profile is empty.
+3. Inject a focused `ONBOARDING_PREAMBLE` into the assembled system prompt above SOUL.md, but only when `isNewUser()` returns true (structural gate that augments rather than replaces).
+
+**Decision:** Option 3.
+
+The preamble (defined in `prompts.js`) does three things: (a) explicitly tells the model that Stages 1–3 are deferred, (b) gives the exact onboarding sequence with one-question-at-a-time framing and example wording, (c) instructs how to emit `ONBOARD_COMPLETE` and seamlessly transition to Stage 1 once all three fields are collected. SOUL.md is still appended below — the model has full context of what's coming, just deferred until it earns the right to use it.
+
+`isNewUser()` was buggy (matched `\s*\S` across newlines, so a blank `- Name:` line followed by `- Location:` falsely registered as a filled name). Fixed at the same time: `[ \t]*\S` keeps the match to a single line.
+
+**Framework:** Structural beats soft on weak models. A prompt that *says* "do X first" is a suggestion the model can drift away from; a prompt that *only contains* what to do right now is enforceable. Once the precondition is met, the prompt structure changes on the very next turn (the preamble is no longer included), naturally moving the model into the next phase.
+
+**Outcome:** New `ONBOARDING_PREAMBLE` constant in `prompts.js`. `buildSystemPrompt()` checks `isNewUser()` and conditionally includes the preamble. `isNewUser()` regex tightened to single-line match. PRD §5.8 updated. Plan 011 captures the change. Smoke test confirms preamble appears for new users and is absent for filled profiles.
+
+---
+
+### DT13: Post-card sequence + .ics filename derived from activity
+
+**Context:** Two related Stage-3 polish issues surfaced in user testing:
+
+1. **`.ics` was second-to-last in the chat** — sandwiched between the formatted Week Card and the post-card sign-off. The sign-off (a multi-line text bubble) sat below the file, pushing the calendar attachment up out of the user's immediate scroll view on a phone screen. Easy to miss the most important CTA in the whole flow.
+2. **`.ics` filename was generic `stride.ics`** — once downloaded into a user's "Files" folder or cloud sync, indistinguishable from any other Stride export. No way to tell at a glance which goal it was for.
+
+**Options Considered (sequence):**
+
+1. Keep current order (Week Card → `.ics` → sign-off). Sign-off framing is "tap the file above".
+2. Move sign-off above the `.ics`, send `.ics` last. Sign-off framing flips to "tap the file below".
+3. Drop the sign-off entirely and rely on the `.ics` caption alone.
+
+**Decision (sequence):** Option 2. The `.ics` is the most action-bearing message in the flow — it should be the most recently visible. The sign-off still does its job of explaining what's next, just framed as "tap the file below."
+
+**Options Considered (filename):**
+
+1. Keep `stride.ics` (generic, predictable).
+2. Derive from the activity (`15-min-evening-walk.ics`, `morning-yoga.ics`).
+3. Include the date too (`2026-05-05-evening-walk.ics`).
+
+**Decision (filename):** Option 2. The activity is the recognisable handle. Including the date is overkill for the typical use case (one goal at a time, calendar app shows the date inside the event). Slugify rules: lowercase, non-alphanumerics → hyphens, trim, cap at 60 chars, fall back to `stride-activity` for empty input.
+
+**Framework:** Visual hierarchy + recognisability. The most important action should be the most prominent UI element. File naming should match how the user thinks about their goal ("oh, the morning yoga one"), not how the system thinks about itself ("oh, a Stride export").
+
+**Outcome:** `bot.js` post-card section reorders: Week Card formatted message → `setCurrentGoal` (state persistence) → sign-off ("...tap the calendar file *below*...") → `.ics` document with `slugifyActivity(card.activity).ics` filename. New `slugifyActivity()` helper at the top of `bot.js`. PRD §4 Stage 3 step 4 updated to reflect new ordering and filename. Plan 010.
+
+---
+
+### DT12: Hardcoded reminder copy
+
+**Context:** Pre-activity, post-activity, and weekly-nudge messages need wording. They could be LLM-generated (warmer, more personalised) or hardcoded.
+
+**Options Considered:**
+
+1. LLM-generated for every reminder. Each fire is an API call, with one-shot context.
+2. LLM-generated with a small per-chat copy cache. Fewer API calls but adds caching logic.
+3. Hardcoded copy in `scheduler.js`. Predictable, zero quota burn, zero failure modes from model unavailability.
+
+**Decision:** Option 3 for v0.
+
+- **Pre-activity:** *"Heads up — your [activity] is in about an hour 🌿 Have a great session."*
+- **Post-activity:** *"Hi! Did you do your [activity] today? No pressure either way — happy to plan the next one whenever 🌿"*
+- **Weekly nudge:** *"Morning 🌿 Ready to plan this week's movement? Say hi when you have 5 min."*
+
+The post-activity message is a coaching invitation (the user's reply still goes through the LLM normally). So the LLM still owns the warm, personalised conversation — the scheduler just kicks it off with a predictable opener.
+
+**Framework:** Same logic as DT10 (post-card sign-off). For asynchronous touchpoints fired by the scheduler, predictable copy beats clever copy. The user encounters the message with no warning ("why is the bot pinging me right now?"), so the message itself needs to do the explaining cleanly. A model hiccup mid-reminder ("Sorry, my brain stalled 🌿") lands awful when fired out of the blue.
+
+**Future evolution:** if the copy starts to feel rote in user testing, upgrade to LLM-generated with the user's profile + recent context. The hardcoded versions remain as fallback when the LLM call fails.
+
+**Outcome:** Copy lives in `scheduler.js` (`maybeFirePre`, `maybeFirePost`, `maybeFireWeeklyNudge`). PRD §5.11 documents the table. SOUL.md is unaffected — these messages bypass the LLM entirely.
+
+---
+
+### DT11: In-process scheduler with 15-min tick
+
+**Context:** Three new automation features land in plan 009 — pre-activity reminder, post-activity check-in, weekly proactive nudge. All three need a recurring trigger; the bot's existing long-polling loop only wakes up on incoming user messages.
+
+**Options Considered:**
+
+1. **In-process `setInterval` inside `bot.js`.** Same Node process. Simplest. Fires while the bot is running.
+2. **External cron/launchd job** running a separate Node script that reads state.json and fires messages via grammy.
+3. **Cloud scheduler** (Cloudflare Worker on cron, GitHub Actions, fly.io scheduled tasks). Most robust; biggest infra change.
+
+**Decision:** Option 1 for v0.
+
+The bot is currently a long-polling Node process running on a dev machine. It's not deployed. Adding a separate process or cloud scheduler would be premature complexity. `setInterval(tick, 15 * 60 * 1000)` plus a catch-up tick on boot covers the use case at zero infra cost.
+
+**Honest limits (documented in PRD §5.11):**
+
+- Reminders only fire while the bot is running. If the laptop's closed at T−60min, the pre-reminder won't fire — but the `.ics` OS-level calendar alarm still will, so the user isn't fully unalerted.
+- Post-checkin and weekly nudge are caught up on next boot (the catch-up tick scans state and fires anything overdue with no dedup violations, since `reminders_sent` keys are date-stamped).
+- Tick precision is ±15 minutes. Acceptable for human-paced reminders ("about an hour before"), wrong for anything time-critical.
+
+**State persistence:** per-chat `sessions/<chatId>/state.json`, schema documented in `chatStore.js`. Separate from `USER.md` / `MEMORY.md` because it's machine-managed (parseability matters) and doesn't belong in the user-facing context.
+
+**Framework:** YAGNI. Build the simplest thing that satisfies the user-facing requirement; defer infra investment until usage demands it. When we deploy (PRD §6 Roadmap "Planned" — 24/7 hosting), this becomes a Worker cron with no logic change — `tick()` is already pure of process-lifetime assumptions.
+
+**Outcome:** New `scheduler.js`. New chatStore.js helpers (`readState`, `writeState`, `setCurrentGoal`, `markReminderSent`, `touchUserMessage`, `markWeeklyNudgeSent`, `listChats`). `bot.js` imports `startScheduler(bot)` and calls it after `bot.start()`. Plan 009 captures the change.
+
+---
+
+### DT10: Hardcoded post-card sign-off
+
+**Context:** During user testing, the conversation appeared to end abruptly after the Week Card and `.ics` attachment landed. The user wasn't sure whether the bot would do anything next, or whether they should. No closing copy, no expectations set.
+
+**Why the LLM can't reliably do this:** the LLM produces the affirmation + benefit + Week Card JSON in a single Stage 3 response. Any sign-off it adds either lands *before* the Week Card visual (because it's part of the cleaned text rendered first) — making it premature — or risks being skipped entirely if the model under-generates. Plus, on free-tier reasoning models (DT2 known limitation), output reliability for closing copy is mediocre.
+
+**Options Considered:**
+
+1. Tell SOUL.md to include the sign-off in the Stage 3 response. Order issue: the cleaned text renders before the Week Card, so the sign-off lands prematurely.
+2. Render the LLM cleaned text *after* the Week Card + `.ics`. Awkward — the cleaned text contains the affirmation and benefit, which belong *before* the card visually.
+3. Hardcode a sign-off in `bot.js`, sent after the `.ics` attachment. The LLM's job ends at the JSON block; the bot owns closure.
+
+**Decision:** Option 3.
+
+Current copy: *"All set 🌿 Tap the calendar file above to save it with a 30-min reminder. Message me anytime — when plans change, after the activity to share how it went, or to start next week's check-in."*
+
+The copy does three things: (a) confirms commitment, (b) names the immediate next user action (tap the `.ics`), (c) names the ongoing relationship (passive bot presence, user-led re-engagement). It's honest about the bot's current capabilities — no false promise of automated reminders or check-ins, since those don't exist yet.
+
+**Framework:** Predictable closure beats clever closure. The end-of-flow moment is one where users disengage if confused, so reliability matters more than personalization. SOUL.md was also updated to tell the LLM **not** to add a closing sign-off (avoid duplication).
+
+**Outcome:** `bot.js` post-card section now sends the closing message after the `.ics` attachment. PRD §4 Stage 3 step 4 documents the hardcoded sign-off. SOUL.md Stage 3 rules tell the model to skip the sign-off. Plan 008 captures the change.
+
+**Future evolution:** the copy will change as the bot gains automation:
+
+- When pre-activity reminders ship: *"...I'll send you a nudge an hour before."*
+- When post-activity check-in ships (D19 ported): *"...I'll check in afterward to see how it went."*
+- When weekly proactive nudges ship: *"...I'll start next week's check-in for you on Monday morning."*
+
+Each evolution upgrades a *promise* the bot can keep. We don't make promises ahead of the code.
+
+---
+
+### DT9: Invite counterproposal + stay on goal gracefully
+
+**Context:** The web prototype's design principles included "Avoid open questions" (always present 2–3 options) and "Autonomy" (user-led choices). Both true. But neither said the quiet part: **options are a starting point, not a quiz.** The Stage 1 system-prompt rules told the model what to do *if* a user proposed something off-list (D32 change-of-mind, accommodate enthusiastically) — but never told it to *invite* the counterproposal upfront.
+
+A second related gap: when a user replies in unexpected ways (asks a question, vents, goes off-topic), the system prompt has no explicit guidance for how to thread back to the goal. The model is left to figure it out, which on weaker free-tier models means the conversation can drift indefinitely or the model gets stuck in chit-chat without ever delivering a Week Card. The 3B framework gives us the rails — Behavior → Barriers → Benefits — but the discipline of "always be heading toward one calendared activity" wasn't called out.
+
+**Options Considered:**
+
+1. Treat both as already-implicit in existing principles. Don't add anything. (Status quo.)
+2. Add only the "invite counterproposal" rule — the more visible UX shift.
+3. Add both as explicit principles in PRD §2 + SOUL.md, with example phrasings.
+
+**Decision:** Option 3.
+
+- **Invite counterproposal:** every options message ends with a soft hatch like *"or tell me something else that works for you"*. Not optional padding — the invitation is what makes the options feel like a starting point. PRD §2 row added; PRD §4 Stage 1 example updated to show the pattern; SOUL.md Style + Stage 1 rules updated.
+- **Stay on goal, gracefully:** when a user replies off-track, respond warmly to what they said in one short sentence, then thread back to the next 3B step. The conversation is always heading toward one chosen, scheduled, calendared activity — never drifting. PRD §2 row added; SOUL.md Style updated with the 3B-thread-back instruction.
+
+**Framework:** Make implicit principles explicit. On a strong model (Sonnet 4.6), implicit-but-correct guidance often produces correct-enough behavior. On weaker free-tier models (e.g. our default `nemotron-3-nano-30b-a3b:free`), implicit guidance is unreliable — the model needs to be told. Both rules are also straight 3B applications: counterproposal-invitation reduces a *barrier* (the user feeling boxed in); stay-on-goal keeps the *benefit* in sight.
+
+**Outcome:** PRD §2, PRD §4 (Stage 1 example), and SOUL.md (Style + Conversation flow Stage 1) updated in a single pass. Plan 005 captures the change. No code change required — the bot already passes SOUL.md / PRD-aware system-prompt content to the model on every turn.
+
+**Scope refinement (2026-05-01, same day):** the initial wording said "every options message" / "always invite counterproposal", which the user correctly flagged as overreach. The hatch belongs on **closed menus where the user might feel boxed in** (Stage 1 activity options, time bands, interest examples). It's noise on open-ended free-text questions (name, neighbourhood, off-topic asides) where the user is already unconstrained. PRD §2 row, SOUL.md Style bullet updated with the in-scope / out-of-scope distinction. The general lesson: conversation-design rules should name the contexts where they apply *and* the contexts where they don't, otherwise weak models blanket-apply them and produce awkward output.
+
+---
+
+### DT8: Active PRD lives in the bot repo; web app PRD is frozen reference
+
+**Context:** A natural follow-up to DT1. The "PRD update first, then mirror prompt/logic here" rule was right when the bot was a port of the web app. After the pivot, that rule inverts: the bot is the active product, so its PRD is the source of truth.
+
+**Options Considered:**
+
+1. Keep `../stride-prototype/PRD.md` as canonical, mirror back into the bot.
+2. New PRD in the bot repo, web-app PRD becomes frozen.
+3. Single shared PRD outside both repos.
+
+**Decision:** Option 2. PRD.md and DECISIONS.md live in this repo. The web-app PRD/DECISIONS get a "FROZEN" banner pointing back here. Future requirement changes update *this* PRD first.
+
+**Framework:** Single source of truth, located where development is happening. The PRD should be the easiest file to update for whoever is doing the work, not the hardest.
+
+**Outcome:** This file + PRD.md. Banner added to `../stride-prototype/PRD.md` and `../stride-prototype/DECISIONS.md`. AGENTS.md, SOUL.md, README.md pointers flipped. Memory `feedback_prd_updates.md` updated.
