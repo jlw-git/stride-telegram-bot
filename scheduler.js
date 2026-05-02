@@ -22,6 +22,10 @@ import {
   markWeeklyNudgeSent,
 } from "./chatStore.js";
 
+function log(event, data = {}) {
+  console.log(JSON.stringify({ ts: new Date().toISOString(), event, ...data }));
+}
+
 // In-process tick loop for the long-polling Node bot. Workers don't use this —
 // they call tick() directly from the Worker `scheduled` handler triggered by
 // the cron in wrangler.toml. (Plan 014)
@@ -37,10 +41,12 @@ export function startScheduler(bot) {
 export async function tick(bot) {
   const now = new Date();
   const chatIds = await listChats();
+  log("tick", { chatCount: chatIds.length });
   for (const chatId of chatIds) {
     try {
       await processChat(bot, chatId, now);
     } catch (err) {
+      log("tick_error", { chatId, error: err.message });
       console.error(`Scheduler error for chat ${chatId}:`, err);
     }
   }
@@ -74,6 +80,7 @@ async function maybeFirePre(bot, chatId, state, goal, scheduledMs, now) {
     { parse_mode: "Markdown" },
   );
   await markReminderSent(chatId, key);
+  log("reminder_pre", { chatId, activity: goal.activity, scheduled: goal.scheduled_date });
 }
 
 async function maybeFirePost(bot, chatId, state, goal, scheduledMs, now) {
@@ -88,6 +95,7 @@ async function maybeFirePost(bot, chatId, state, goal, scheduledMs, now) {
     { parse_mode: "Markdown" },
   );
   await markReminderSent(chatId, key);
+  log("reminder_post", { chatId, activity: goal.activity });
 }
 
 async function maybeFireWeeklyNudge(bot, chatId, state, now) {
@@ -108,4 +116,5 @@ async function maybeFireWeeklyNudge(bot, chatId, state, now) {
     "Morning 🌿 Ready to plan this week's movement? Say hi when you have 5 min.",
   );
   await markWeeklyNudgeSent(chatId);
+  log("reminder_weekly", { chatId });
 }

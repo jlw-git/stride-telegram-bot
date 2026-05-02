@@ -12,7 +12,12 @@ compatibility_flags = ["nodejs_compat"]
 # then paste the returned ID below.
 [[kv_namespaces]]
 binding = "STRIDE_KV"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
+id = "d6533cb29c14487e8092cd2862eda0b9"
+
+# Workers Builds: run this before wrangler deploys. Embeds AGENTS.md + SOUL.md
+# as JS strings so the Worker doesn't need filesystem access. (Plan 015)
+[build]
+command = "npm run bundle-prompts"
 
 # Cron tick for the in-bot scheduler (replaces local setInterval — DT11).
 # Same 15-min cadence as the local scheduler. (Plan 009)
