@@ -315,6 +315,8 @@ const EMPTY_STATE = () => ({
   reminders_sent: {},
   last_user_message_at: null,
   last_weekly_nudge_at: null,
+  last_auto_report_at: null,   // unified timestamp across all auto-report modes (Plan 022)
+  report_schedule: null,        // null = default quarterly. { mode, appointment_iso } (Plan 022)
   pending_action: null,
   pending_choices: [],
   pick_turn: 0,
@@ -357,6 +359,18 @@ export async function touchUserMessage(chatId) {
 export async function markWeeklyNudgeSent(chatId) {
   const state = await readState(chatId);
   state.last_weekly_nudge_at = new Date().toISOString();
+  await writeState(chatId, state);
+}
+
+export async function markAutoReportSent(chatId) {
+  const state = await readState(chatId);
+  state.last_auto_report_at = new Date().toISOString();
+  await writeState(chatId, state);
+}
+
+export async function setReportSchedule(chatId, schedule) {
+  const state = await readState(chatId);
+  state.report_schedule = schedule;
   await writeState(chatId, state);
 }
 

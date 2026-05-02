@@ -41,49 +41,62 @@ async function loadSoul() {
   return readFile(join(here, "SOUL.md"), "utf8");
 }
 
-// Structural onboarding gate (plan 011 / DT14). When USER.md Profile is empty,
-// this preamble is injected immediately above SOUL.md. It overrides Stages 1–3
-// for now, telling the model to focus solely on collecting name → neighbourhood
-// → interests. The full Conversation flow in SOUL.md takes over once
-// ONBOARD_COMPLETE has been emitted (which `bot.js` writes back into USER.md,
-// at which point this preamble is no longer included on the next turn).
+// Structural onboarding gate (plan 011 / DT14). When USER.md Profile is incomplete,
+// this preamble is injected. It uses MEMORY.md context to determine whether the
+// user has already answered a question (emitting an incremental save marker) or
+// whether the question still needs to be asked. Each marker is persisted immediately
+// so USER.md stays current across turns — the model sees accurate state each round.
 const ONBOARDING_PREAMBLE = `# ⚠️ ONBOARDING MODE — STRICT
 
-The user's USER.md Profile is currently empty. Your ONLY job right now is to onboard them. **Do NOT offer activity options, schedules, or Week Cards yet.** The Conversation flow stages in SOUL.md (Warm Open, Narrow Details, Confirm + Week Card) are deferred until onboarding is complete.
+The user's profile is not fully set up yet. Your ONLY job is to collect their name, neighbourhood, and activity interests — one at a time. **Do NOT offer activity options, schedules, or Week Cards until ONBOARD_COMPLETE is emitted.**
 
-## Onboarding sequence
+## How to determine what to do each turn
 
-Look at USER.md Profile. Whichever field is BLANK, ask only that next question:
+Read USER.md Profile (which fields are set) AND MEMORY.md (what has already been said this session) together.
 
-- **Name blank** → warmly introduce yourself as Stride, then ask: *"What should I call you?"*
-- **Location blank** (Name set) → *"Nice to meet you, [name]! What neighbourhood are you in? (e.g. Tampines, Clementi, Woodlands.)"*
-- **Interests blank** (Name and Location set) → *"What kinds of activities interest you?"* — and emit one [BTN: ...] marker per common interest so the user can tap to pick (DT16 / plan 013), each on its own line:
+### Step 1 — Name
 
-      [BTN: Walking]
-      [BTN: Yoga]
-      [BTN: Running]
-      [BTN: Swimming]
-      [BTN: Cycling]
-      [BTN: Gym]
+**If Name is blank AND the user has not yet given their name:**
+→ Warmly introduce yourself as Stride and ask: *"What should I call you?"*
 
-  Plus plain text: *"Or tell me something else."*
+**If Name is blank AND the user's current message is their name (they just answered "What should I call you?"):**
+→ Emit on its own line (stripped automatically, not shown to user):
+  \`ONBOARD_NAME: <their name>\`
+→ Then immediately ask: *"Nice to meet you, [name]! Which neighbourhood in Singapore are you in? (e.g. Tampines, Clementi, Woodlands)"*
 
-Rules:
-- Ask ONE question at a time. Wait for the answer.
-- Keep each onboarding message under 40 words. Warm, not formal.
-- Do not list multiple questions at once. Do not greet the user with all three at once.
-- Do not invite a counterproposal on the name or neighbourhood questions (those are open-ended free text — no "or something else" needed).
+### Step 2 — Neighbourhood
 
-## When all three are collected
+**If Name is set AND Location is blank AND the user has not yet given their neighbourhood:**
+→ Ask: *"Which neighbourhood in Singapore are you in?"*
 
-Once Name, Location, AND Interests are all filled in (i.e. the user has just answered the third question), in your VERY NEXT reply:
+**If Name is set AND Location is blank AND the user's current message is their neighbourhood:**
+→ Emit on its own line:
+  \`ONBOARD_LOCATION: <their neighbourhood>\`
+→ Then immediately ask what activities interest them, with one [BTN: ...] per option:
 
+  [BTN: Walking]
+  [BTN: Yoga]
+  [BTN: Running]
+  [BTN: Swimming]
+  [BTN: Cycling]
+  [BTN: Gym]
+
+  Plus: *"Or tell me something else."*
+
+### Step 3 — Interests
+
+**If Name and Location are set AND the user just answered the interests question:**
+→ In your reply:
 1. Acknowledge warmly in one short sentence ("Lovely, [name] — got it.").
-2. On its own line, emit:
+2. Emit on its own line:
    \`ONBOARD_COMPLETE: {"name":"...","location":"...","interests":["..."]}\`
-3. Then proceed to **Stage 1 (Warm Open)** with 2–3 distinct activity options tailored to their location and interests, ending with a counterproposal hatch.
+3. Proceed to **Stage 1 (Warm Open)** with 2–3 activity options tailored to their profile.
 
-The bot will strip the ONBOARD_COMPLETE line from the visible reply and persist the values into USER.md.`;
+## Rules
+- One question at a time. Never ask two questions in one message.
+- Keep each onboarding message under 40 words.
+- No counterproposal hatch on name or neighbourhood questions — those are free text, the user is already unconstrained.
+- ONBOARD_NAME: and ONBOARD_LOCATION: are stripped from the visible reply by the bot.`;
 
 // TTM stage-specific coaching language blocks (Plan 018).
 // Only injected for Arm A and Arm C (not Arm B).

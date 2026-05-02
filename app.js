@@ -27,6 +27,7 @@ import {
   appendLedgerEntry,
   updateLedgerCompletion,
   getLedgerEntries,
+  setReportSchedule,
 } from "./chatStore.js";
 import { buildSystemPrompt } from "./prompts.js";
 import { extract, formatCard, buildIcs, nextOccurrence } from "./weekCard.js";
@@ -49,6 +50,11 @@ function slugifyActivity(activity) {
     .slice(0, 60);
   return slug || "stride-activity";
 }
+
+// --- GP appointment / report intent (Plan 021) -------------------------------
+
+const GP_REPORT_RE =
+  /\b(gp\s+(?:appointment|check[- ]?in)|healthier\s+sg|my\s+(?:activity\s+)?report|my\s+(?:progress\s+)?summary)\b|(?:get|send|generate|show)\s+(?:my\s+)?(?:report|summary)/i;
 
 // --- Completion detection (Plan 016) ----------------------------------------
 
@@ -139,6 +145,47 @@ function assignArm(chatId) {
 }
 
 // --- UI helpers -------------------------------------------------------------
+
+// --- Auto-report preferences (Plan 022) --------------------------------------
+
+// Parse a free-text date string into a future Date, or null if unparseable.
+function parseAppointmentDate(text) {
+  const cleaned = text.trim();
+  const now = new Date();
+  // Try direct parse (handles ISO, "15 June 2026", etc.)
+  let d = new Date(cleaned);
+  if (!isNaN(d) && d > now) return d;
+  // Try appending the current year ("15 June" → "15 June 2026")
+  d = new Date(`${cleaned} ${now.getFullYear()}`);
+  if (!isNaN(d) && d > now) return d;
+  // Try next year for dates that have already passed this year
+  d = new Date(`${cleaned} ${now.getFullYear() + 1}`);
+  if (!isNaN(d) && d > now) return d;
+  return null;
+}
+
+function formatScheduleLabel(schedule) {
+  const mode = schedule?.mode || "quarterly";
+  if (mode === "off") return "Off";
+  if (mode === "monthly") return "Monthly — 1st of each month";
+  if (mode === "quarterly") return "Quarterly — Jan, Apr, Jul, Oct";
+  if (mode === "appointment") {
+    if (!schedule.appointment_iso) return "Before appointment — no date set yet";
+    const appt = new Date(schedule.appointment_iso);
+    const trigger = new Date(appt.getTime() - 2 * 24 * 60 * 60 * 1000);
+    const triggerStr = trigger.toLocaleDateString("en-SG", { day: "numeric", month: "short" });
+    return `Before appointment — sends ${triggerStr}`;
+  }
+  return "Quarterly";
+}
+
+const AUTOREPORT_MENU = () =>
+  new InlineKeyboard()
+    .text("Off", "arpt_off")
+    .text("Monthly", "arpt_monthly")
+    .text("Quarterly", "arpt_quarterly")
+    .row()
+    .text("📆 Before my GP date", "arpt_appointment");
 
 const START_MESSAGE =
   "Hi 🌿 I'm Stride, your weekly movement coach.\n\n" +
@@ -288,6 +335,27 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
       break;
     }
 
+    case "set_appointment_date": {
+      const apptDate = parseAppointmentDate(userText);
+      if (!apptDate) {
+        await ctx.reply(
+          "Hmm, I couldn't read that date 🌿 Try something like *15 June* or *2026-06-15*.",
+          { parse_mode: "Markdown" },
+        );
+        return;
+      }
+      await setReportSchedule(chatId, { mode: "appointment", appointment_iso: apptDate.toISOString() });
+      await clearPendingAction(chatId);
+      const triggerDate = new Date(apptDate.getTime() - 2 * 24 * 60 * 60 * 1000);
+      const fmt = (d) => d.toLocaleDateString("en-SG", { day: "numeric", month: "short", year: "numeric" });
+      await ctx.reply(
+        `Got it 🌿 I'll send your report on *${fmt(triggerDate)}*, two days before your *${fmt(apptDate)}* appointment.`,
+        { parse_mode: "Markdown" },
+      );
+      log("report_schedule_set", { chatId, mode: "appointment", appointment: apptDate.toISOString() });
+      return;
+    }
+
     default:
       break;
   }
@@ -296,6 +364,29 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
   // Sets pending_action but continues to LLM — SOUL.md handles the language.
   if (!state.pending_action && FRICTION_RE.test(userText)) {
     await setPendingAction(chatId, "await_pivot_reason");
+  }
+
+  // GP appointment / report intent — send PDF inline then fall through to LLM.
+  // Only fires when no pending_action is active (not mid-pivot, mid-edit, etc.).
+  if (!state.pending_action && GP_REPORT_RE.test(userText)) {
+    const gpEntries = await getLedgerEntries(chatId, 28);
+    if (gpEntries.length > 0) {
+      await ctx.replyWithChatAction("upload_document");
+      try {
+        const pdfBytes = await buildReport(profile, gpEntries);
+        const now = new Date();
+        const yyyy = now.getFullYear();
+        const mm = String(now.getMonth() + 1).padStart(2, "0");
+        await ctx.replyWithDocument(
+          new InputFile(pdfBytes, `stride-report-${yyyy}-${mm}.pdf`),
+          { caption: "Your Behavioral Activity Report 🌿 Share this at your Healthier SG check-in." },
+        );
+        log("report_conversational", { chatId, entries: gpEntries.length, arm });
+      } catch (err) {
+        console.error("Conversational report error:", err);
+      }
+    }
+    // Fall through to LLM for a natural conversational reply.
   }
 
   // Crisis pre-filter — deterministic short-circuit. (Plan 003 / DT7)
@@ -356,7 +447,20 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
     return;
   }
 
-  const { card, onboard, buttons, ttmStage, cleaned } = extract(assistantText);
+  const { card, onboard, onboardName, onboardLocation, buttons, ttmStage, cleaned } = extract(assistantText);
+
+  // Incremental onboarding saves — persist name/location as soon as collected so
+  // USER.md is accurate on the next turn and the model sees correct onboarding state.
+  if (onboardName) {
+    const p = await readUserProfile(chatId);
+    await writeUserProfile(chatId, { ...p, name: onboardName });
+    log("onboard_name_saved", { chatId, name: onboardName });
+  }
+  if (onboardLocation) {
+    const p = await readUserProfile(chatId);
+    await writeUserProfile(chatId, { ...p, location: onboardLocation });
+    log("onboard_location_saved", { chatId, location: onboardLocation });
+  }
 
   // TTM stage update — forward-only, Arm B gets logged but not applied (Plan 018).
   if (ttmStage) {
@@ -432,18 +536,18 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
       );
     }
 
-    await ctx.reply(
-      "All set 🌿\n\n" +
-        "Tap the calendar file below to save it with a 30-min reminder.\n\n" +
-        "Message me anytime — when plans change, after the activity to share how it went, or to start next week's check-in.",
-    );
-
     const ics = buildIcs(card);
     if (ics) {
       const filename = `${slugifyActivity(card.activity)}.ics`;
       await ctx.replyWithDocument(new InputFile(ics, filename), {
-        caption: "📥 Add to your calendar",
+        caption:
+          "All set 🌿 Tap to save to your calendar — it comes with a 30-min reminder.\n\n" +
+          "Message me after your activity to share how it went, or whenever you're ready for next week.",
       });
+    } else {
+      await ctx.reply(
+        "All set 🌿 Message me after your activity, or whenever you're ready for next week.",
+      );
     }
   }
 }
@@ -553,6 +657,16 @@ export function registerHandlers(bot, llm, model, allowList) {
     }
   });
 
+  bot.command("autoreport", async (ctx) => {
+    await ensureChat(ctx.chat.id);
+    const state = await readState(ctx.chat.id);
+    const label = formatScheduleLabel(state.report_schedule);
+    await ctx.reply(
+      `📅 *Auto-report schedule*\n\nCurrent: ${label}\n\nChoose how often I should send your Behavioral Activity Report:`,
+      { parse_mode: "Markdown", reply_markup: AUTOREPORT_MENU() },
+    );
+  });
+
   bot.command("interests", async (ctx) => {
     await ensureChat(ctx.chat.id);
     await setPendingAction(ctx.chat.id, "edit_interests");
@@ -562,6 +676,37 @@ export function registerHandlers(bot, llm, model, allowList) {
       `Current interests: ${current}\n\nSend me a comma-separated list to replace them — e.g. *Walking, Yoga, Cycling*.`,
       { parse_mode: "Markdown" },
     );
+  });
+
+  // Auto-report preference callbacks (Plan 022).
+  bot.callbackQuery("arpt_off", async (ctx) => {
+    await setReportSchedule(ctx.chat.id, { mode: "off" });
+    await ctx.editMessageText("Auto-report turned off 🌿 You can still run /report any time.");
+    await ctx.answerCallbackQuery();
+    log("report_schedule_set", { chatId: ctx.chat.id, mode: "off" });
+  });
+
+  bot.callbackQuery("arpt_monthly", async (ctx) => {
+    await setReportSchedule(ctx.chat.id, { mode: "monthly" });
+    await ctx.editMessageText("Got it 🌿 I'll send your report on the 1st of every month.");
+    await ctx.answerCallbackQuery();
+    log("report_schedule_set", { chatId: ctx.chat.id, mode: "monthly" });
+  });
+
+  bot.callbackQuery("arpt_quarterly", async (ctx) => {
+    await setReportSchedule(ctx.chat.id, { mode: "quarterly" });
+    await ctx.editMessageText("Got it 🌿 I'll send your report each January, April, July, and October.");
+    await ctx.answerCallbackQuery();
+    log("report_schedule_set", { chatId: ctx.chat.id, mode: "quarterly" });
+  });
+
+  bot.callbackQuery("arpt_appointment", async (ctx) => {
+    await setPendingAction(ctx.chat.id, "set_appointment_date");
+    await ctx.editMessageText(
+      "When's your next GP appointment? Send me the date — e.g. *15 June* or *2026-06-15*.",
+      { parse_mode: "Markdown" },
+    );
+    await ctx.answerCallbackQuery();
   });
 
   bot.callbackQuery("edit_name", async (ctx) => {

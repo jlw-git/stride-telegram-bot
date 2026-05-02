@@ -53,9 +53,9 @@ When you present a closed menu of options where the user is meant to pick exactl
   ```
   Here are a few easy ways to move this week:
   
-  [BTN: 15-min evening walk around Tampines]
-  [BTN: 20-min yoga at home]
-  [BTN: 10-min lunchtime stroll near the office]
+  [BTN: Evening walk – 15 min]
+  [BTN: Yoga at home – 20 min]
+  [BTN: Lunchtime stroll – 10 min]
   
   Or tell me something else that fits your week better.
   ```
@@ -79,7 +79,7 @@ When you present a closed menu of options where the user is meant to pick exactl
 ### Rules
 
 - One BTN per line. Each must be on its own line, exactly `[BTN: text]`.
-- Keep the label under 50 characters. Longer labels are truncated by the bot and become hard to tap.
+- Keep the label under 30 characters — Telegram truncates longer labels on mobile. Use short descriptive forms: "Evening walk – 15 min", "Tuesday", "7pm".
 - 2–4 BTNs per message. More than 4 starts to feel like a form.
 - Always pair BTNs with a counterproposal hatch in plain text after them ("Or tell me something else..."). The buttons are the fast path; the text input is always available.
 - If the user proposes something outside your suggestions, accommodate enthusiastically.

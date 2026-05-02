@@ -15,14 +15,37 @@ const NUDGE_DAY = 1;                        // Monday (0 = Sunday)
 const NUDGE_HOUR_START = 8;                 // 08:00 local
 const NUDGE_HOUR_END = 12;                  // < 12:00 local
 
+import { InputFile } from "grammy";
+import { buildReport } from "./report.js";
 import {
   listChats,
   readState,
   readUserProfile,
   markReminderSent,
   markWeeklyNudgeSent,
+  markAutoReportSent,
   setPendingAction,
+  getLedgerEntries,
 } from "./chatStore.js";
+
+// Months (0-indexed) on whose 1st the quarterly report fires.
+const QUARTERLY_MONTHS = new Set([0, 3, 6, 9]); // Jan, Apr, Jul, Oct
+
+function currentQuarterKey(date) {
+  return `${date.getFullYear()}-Q${Math.floor(date.getMonth() / 3) + 1}`;
+}
+
+function sameMonth(a, b) {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth();
+}
+
+// ISO date string YYYY-MM-DD for a Date in local time.
+function localDateStr(d) {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
 
 function log(event, data = {}) {
   console.log(JSON.stringify({ ts: new Date().toISOString(), event, ...data }));
@@ -71,6 +94,7 @@ async function processChat(bot, chatId, now) {
   }
 
   await maybeFireWeeklyNudge(bot, chatId, state, now, arm);
+  await maybeFireAutoReport(bot, chatId, profile, state, now);
 }
 
 async function maybeFirePre(bot, chatId, state, goal, scheduledMs, now, arm) {
@@ -108,6 +132,55 @@ async function maybeFirePost(bot, chatId, state, goal, scheduledMs, now, arm) {
   // Signal app.js to intercept the next reply as a completion signal
   await setPendingAction(chatId, "await_checkin");
   log("reminder_post", { chatId, activity: goal.activity, arm });
+}
+
+async function maybeFireAutoReport(bot, chatId, profile, state, now) {
+  const schedule = state.report_schedule || { mode: "quarterly" };
+  const mode = schedule.mode || "quarterly";
+
+  if (mode === "off") return;
+
+  // Backward-compat: honour the old field if the new one hasn't been written yet.
+  const lastSentRaw = state.last_auto_report_at || state.last_quarterly_report_at || null;
+  const lastSent = lastSentRaw ? new Date(lastSentRaw) : null;
+
+  let shouldFire = false;
+
+  if (mode === "quarterly") {
+    if (!QUARTERLY_MONTHS.has(now.getMonth())) return;
+    if (now.getDate() !== 1) return;
+    shouldFire = !lastSent || currentQuarterKey(lastSent) !== currentQuarterKey(now);
+  } else if (mode === "monthly") {
+    if (now.getDate() !== 1) return;
+    shouldFire = !lastSent || !sameMonth(lastSent, now);
+  } else if (mode === "appointment") {
+    if (!schedule.appointment_iso) return;
+    const appt = new Date(schedule.appointment_iso);
+    if (isNaN(appt.getTime())) return;
+    // Fire on the day 2 days before the appointment.
+    const triggerDay = localDateStr(new Date(appt.getTime() - 2 * 24 * 60 * 60 * 1000));
+    if (localDateStr(now) !== triggerDay) return;
+    shouldFire = !lastSent || lastSent.getTime() < appt.getTime() - 2 * 24 * 60 * 60 * 1000;
+  }
+
+  if (!shouldFire) return;
+
+  const entries = await getLedgerEntries(chatId, 28);
+  if (entries.length === 0) return;
+
+  try {
+    const pdfBytes = await buildReport(profile, entries);
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const filename = `stride-report-${now.getFullYear()}-${mm}.pdf`;
+    const caption = mode === "appointment"
+      ? "Here's your Behavioral Activity Report 🌿 Good luck at your check-in!"
+      : "Your Behavioral Activity Report 🌿 Handy for your next Healthier SG check-in.";
+    await bot.api.sendDocument(chatId, new InputFile(pdfBytes, filename), { caption });
+    await markAutoReportSent(chatId);
+    log("report_auto", { chatId, mode, entries: entries.length });
+  } catch (err) {
+    log("report_auto_error", { chatId, mode, error: err.message });
+  }
 }
 
 async function maybeFireWeeklyNudge(bot, chatId, state, now, arm) {
