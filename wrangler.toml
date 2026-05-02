@@ -29,6 +29,12 @@ crons = ["*/15 * * * *"]
 OPENROUTER_MODEL = "nvidia/nemotron-3-nano-30b-a3b:free"
 ALLOWED_USER_IDS = ""  # comma-separated; leave blank for open access during dev
 
+# Structured logs visible in dashboard and via `wrangler tail`. (Plan 015)
+[observability]
+[observability.logs]
+enabled = true
+invocation_logs = true
+
 # Secrets (NOT in this file). Set with:
 #   wrangler secret put TELEGRAM_BOT_TOKEN
 #   wrangler secret put OPENROUTER_API_KEY
