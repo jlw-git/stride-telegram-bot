@@ -6,12 +6,21 @@
   "main": "bot.js",
   "scripts": {
     "start": "node bot.js",
-    "dev": "node --watch bot.js"
+    "dev": "node --watch bot.js",
+    "bundle-prompts": "node scripts/bundle-prompts.mjs",
+    "predeploy": "npm run bundle-prompts",
+    "deploy": "wrangler deploy",
+    "wrangler-dev": "npm run bundle-prompts && wrangler dev",
+    "set-webhook": "node scripts/set-webhook.mjs",
+    "unset-webhook": "node scripts/unset-webhook.mjs"
   },
   "dependencies": {
     "dotenv": "^16.4.5",
     "grammy": "^1.30.0",
     "openai": "^4.104.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
   },
   "engines": {
     "node": ">=20"

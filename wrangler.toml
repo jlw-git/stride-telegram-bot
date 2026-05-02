@@ -1,0 +1,31 @@
+# Cloudflare Worker config for Stride. (Plan 014)
+# Deploy: `wrangler deploy` (runs `npm run prebuild` first to embed prompts).
+
+name = "stride-telegram-bot"
+main = "worker.js"
+compatibility_date = "2026-04-01"
+# Required for grammy and openai SDK to import Node-style core modules.
+compatibility_flags = ["nodejs_compat"]
+
+# Per-chat USER.md / MEMORY.md / state.json / archive lives here.
+# Create the namespace once with: `wrangler kv namespace create stride_chats`
+# then paste the returned ID below.
+[[kv_namespaces]]
+binding = "STRIDE_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# Cron tick for the in-bot scheduler (replaces local setInterval — DT11).
+# Same 15-min cadence as the local scheduler. (Plan 009)
+[triggers]
+crons = ["*/15 * * * *"]
+
+# Non-secret config. Edit values to suit your deployment.
+[vars]
+OPENROUTER_MODEL = "nvidia/nemotron-3-nano-30b-a3b:free"
+ALLOWED_USER_IDS = ""  # comma-separated; leave blank for open access during dev
+
+# Secrets (NOT in this file). Set with:
+#   wrangler secret put TELEGRAM_BOT_TOKEN
+#   wrangler secret put OPENROUTER_API_KEY
+# Optionally:
+#   wrangler secret put BOT_INFO   # JSON of getMe() response, speeds cold start

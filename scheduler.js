@@ -22,6 +22,9 @@ import {
   markWeeklyNudgeSent,
 } from "./chatStore.js";
 
+// In-process tick loop for the long-polling Node bot. Workers don't use this —
+// they call tick() directly from the Worker `scheduled` handler triggered by
+// the cron in wrangler.toml. (Plan 014)
 export function startScheduler(bot) {
   // Catch-up tick on boot (covers the gap if the bot was down).
   tick(bot).catch((err) => console.error("Scheduler boot tick failed:", err));
@@ -31,7 +34,7 @@ export function startScheduler(bot) {
   console.log(`Scheduler started, ticking every ${TICK_MS / 60000} min.`);
 }
 
-async function tick(bot) {
+export async function tick(bot) {
   const now = new Date();
   const chatIds = await listChats();
   for (const chatId of chatIds) {

@@ -1,15 +1,43 @@
-// Assemble the system prompt by reading and concatenating the four files:
+// Assemble the system prompt by reading and concatenating the four sources:
 //   AGENTS.md (workspace rules) + SOUL.md (personality)
-//   sessions/<chatId>/USER.md  + sessions/<chatId>/MEMORY.md
+//   per-chat USER.md           + per-chat MEMORY.md
 // Plus a small "Current context" header with today/timeOfDay computed at call time.
+//
+// AGENTS.md and SOUL.md can be supplied two ways:
+//   (a) bundled as JS strings via setBundledPrompts() — used by the Workers
+//       deploy where there's no filesystem.
+//   (b) read from disk at request time — used in local dev so edits to the
+//       .md files are picked up without a rebuild.
 
-import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { readUser, readMemoryForPrompt, isNewUser } from "./chatStore.js";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
 const SEPARATOR = "\n\n---\n\n";
+
+let _bundledAgents = null;
+let _bundledSoul = null;
+
+export function setBundledPrompts({ agents, soul }) {
+  _bundledAgents = agents;
+  _bundledSoul = soul;
+}
+
+async function loadAgents() {
+  if (_bundledAgents != null) return _bundledAgents;
+  const { readFile } = await import("node:fs/promises");
+  const { dirname, join } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const here = dirname(fileURLToPath(import.meta.url));
+  return readFile(join(here, "AGENTS.md"), "utf8");
+}
+
+async function loadSoul() {
+  if (_bundledSoul != null) return _bundledSoul;
+  const { readFile } = await import("node:fs/promises");
+  const { dirname, join } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const here = dirname(fileURLToPath(import.meta.url));
+  return readFile(join(here, "SOUL.md"), "utf8");
+}
 
 // Structural onboarding gate (plan 011 / DT14). When USER.md Profile is empty,
 // this preamble is injected immediately above SOUL.md. It overrides Stages 1–3
@@ -69,8 +97,8 @@ export function getTimeContext() {
 export async function buildSystemPrompt(chatId) {
   const { todayDay, timeOfDay } = getTimeContext();
   const [agents, soul, user, memory, newUser] = await Promise.all([
-    readFile(join(__dirname, "AGENTS.md"), "utf8"),
-    readFile(join(__dirname, "SOUL.md"), "utf8"),
+    loadAgents(),
+    loadSoul(),
     readUser(chatId),
     readMemoryForPrompt(chatId),
     isNewUser(chatId),
@@ -78,9 +106,6 @@ export async function buildSystemPrompt(chatId) {
 
   const header = `# Current context\n\nToday is **${todayDay} ${timeOfDay}**.`;
 
-  // Structural onboarding gate: when Profile is empty, the preamble sits
-  // immediately above SOUL.md and overrides Stages 1–3 until ONBOARD_COMPLETE
-  // is emitted. (Plan 011 / DT14)
   const sections = [header, agents];
   if (newUser) sections.push(ONBOARDING_PREAMBLE);
   sections.push(soul, user, memory || "# MEMORY.md\n\n(no prior conversation in this chat)");

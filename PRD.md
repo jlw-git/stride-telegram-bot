@@ -243,6 +243,12 @@ The bot runs an in-process scheduler that ticks every 15 minutes (and once on bo
 
 ## 6. Roadmap
 
+### Production deployment (v0.1)
+
+- **Cloudflare Workers + KV + cron** (DT17). Telegram webhook posts each update; Worker handles via grammy's `webhookCallback`. Per-chat state lives in KV under `chats/<chatId>/...` keys. Scheduler runs every 15 min via Worker cron trigger.
+- Local dev preserved: `npm start` continues to use long-polling + filesystem + in-process scheduler. The migration is bridge, not fork.
+- AGENTS.md and SOUL.md are bundled as JS strings at deploy time (`scripts/bundle-prompts.mjs`) since Workers have no filesystem.
+
 ### Currently in the bot (v0)
 
 - 3-stage conversation flow + onboarding
@@ -269,7 +275,7 @@ The bot runs an in-process scheduler that ticks every 15 minutes (and once on bo
 - Profile editing commands (`/profile`, `/interests`)
 - Inline keyboard quick-replies for bounded choices (D37 evolved for Telegram)
 - Demo mode (canned responses for testing without API quota)
-- 24/7 hosting so the in-process scheduler isn't bound to dev-machine uptime (DT11)
+- ~~24/7 hosting so the in-process scheduler isn't bound to dev-machine uptime~~ — shipped as DT17 / plan 014.
 
 ### Deferred
 

@@ -335,6 +335,52 @@ This is a Telegram-native re-implementation of D37, not a port of the DOM-based 
 
 ---
 
+### DT17: Cloudflare Workers deploy with webhooks
+
+**Context:** The local long-polling Node bot has the value gap that DT11 acknowledged: scheduled reminders only fire while the dev machine is running. For the bot to be useful in real life, it needs a 24/7 host. Telegram bots support two modes — long-polling (bot pulls updates) and webhooks (Telegram POSTs each update). Webhooks are the right shape for a serverless deploy.
+
+**Options Considered:**
+
+1. **fly.io / Railway / Render** — keep the Node process model, deploy as a long-running container with a public URL for webhooks. Easy lift-and-shift; same code path.
+2. **AWS Lambda** behind API Gateway. Webhooks land at the gateway, route to Lambda. Cold start risk; more infra to manage.
+3. **Cloudflare Workers** — request-driven Workers runtime + KV for storage + Worker cron for the scheduler. Different runtime (no fs, no Node, no `setInterval`), so requires a real refactor. But the cleanest fit for a webhook bot, and matches the `../stride-prototype/` web app's existing infra.
+
+**Decision:** Option 3.
+
+The web prototype already runs on Cloudflare (Worker + KV + cron + Resend), so it's familiar territory. Workers' free tier comfortably covers our scale (100K requests/day, 30 sec CPU per request). The KV-backed storage replaces the per-chat session folders; the cron trigger replaces `setInterval`. Webhooks mean each update is a single short request — no polling, no idle CPU.
+
+The migration cost is real but bounded. We added a thin storage abstraction (DT17.1) so the rest of `chatStore.js` doesn't care which backend is in use. We pre-bundle `AGENTS.md` and `SOUL.md` as JS strings at deploy time (DT17.2) since Workers have no filesystem. The handlers themselves were already pure(ish) thanks to the `app.js` extraction in this plan.
+
+**Sub-decision DT17.1: Storage abstraction.**
+
+Two backends behind one interface (`storage.js`): `fsStorage` for local dev, `kvStorage` for Workers. `chatStore.js` calls `storage()` instead of `fs/promises`. Set the active backend once at startup (`setStorage(...)` in `bot.js`) or once per request (`setStorage(makeKvStorage(env.STRIDE_KV))` in `worker.js`). Module-level singleton; safe at our concurrency.
+
+**Sub-decision DT17.2: Bundled prompts.**
+
+Workers have no filesystem, so `prompts.js` can't read `AGENTS.md` / `SOUL.md` at runtime in production. A `scripts/bundle-prompts.mjs` step embeds them as JS string exports in `bundledPrompts.js` (gitignored — regenerated each deploy via `npm run predeploy`). `prompts.js` prefers bundled strings if `setBundledPrompts({...})` was called, else falls back to disk read (used in local dev so live edits work without rebuild).
+
+**Sub-decision DT17.3: Scheduler split.**
+
+`scheduler.js` keeps the `startScheduler(bot)` function (calls `setInterval`) for local dev. The previously-private `tick()` is now exported. `worker.js` calls `tick(bot)` directly from its `scheduled` handler, triggered by the `*/15 * * * *` cron in `wrangler.toml`. Same logic, different driver.
+
+**Local-dev preserved.** `npm start` still works exactly as before (long-polling, FS storage, in-process scheduler). `npm run unset-webhook` is the escape hatch for switching back from webhook mode after a deploy. `npm run wrangler-dev` runs the Worker locally for testing the production path.
+
+**Framework:** Bridge, don't fork. Two deployment targets sharing 95% of the code beats two separate codebases. The 5% that differs (Bot creation, storage backend, prompt loading, scheduler driver) is the entrypoint files: `bot.js` and `worker.js`. Everything else (`app.js`, `chatStore.js`, `prompts.js`, `scheduler.js`, `weekCard.js`, `crisisFilter.js`) is shared.
+
+**Honest limits:**
+
+- **Cron precision is 15 min**, same as before. Pre-reminder window is T−60min to T; if the cron fires at the wrong minute the reminder can land 0–15 min late.
+- **Workers KV is eventually consistent.** A write may not be readable from the next request for ~60 seconds. Our pattern (write-after-LLM-response, read-on-next-message) is slow enough that this almost never matters in practice. If we ever do tight read-after-write loops, switch to Durable Objects.
+- **No migration of local session data.** Per the user's confirmation: starting fresh on Cloudflare. Local `sessions/<chatId>/` keeps working for `npm start` development; the deployed Worker starts with empty KV and rebuilds state on first message.
+
+**Outcome:**
+
+- New: `storage.js`, `fsStorage.js`, `kvStorage.js`, `app.js`, `worker.js`, `wrangler.toml`, `scripts/bundle-prompts.mjs`, `scripts/set-webhook.mjs`, `scripts/unset-webhook.mjs`. Auto-generated `bundledPrompts.js` (gitignored).
+- Refactored: `chatStore.js` (uses `storage()` everywhere), `prompts.js` (bundled-prompts hook), `scheduler.js` (`tick` exported), `bot.js` (slimmed to local entrypoint), `package.json` (new scripts), `.gitignore` (`bundledPrompts.js`, `.wrangler/`, `.dev.vars`).
+- Plan 014 captures the full migration with the deploy checklist for the user.
+
+---
+
 ### DT16: Inline-keyboard quick-replies in the conversation flow (D37 evolved)
 
 **Context:** D37 (web prototype) introduced tappable pills for bounded choices: activity selection, day, time, interests. The pills lived in DOM and needed a state machine. The Telegram bot has no DOM, so the equivalent is **Telegram inline keyboards** with `reply_markup`. The challenge: how does the LLM tell the bot which messages should render as buttons?
