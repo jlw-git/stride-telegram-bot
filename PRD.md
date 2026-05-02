@@ -1,14 +1,14 @@
 # Stride — Product Requirements Document (PRD)
 
 **Status:** Active development (Telegram bot)
-**Framework:** 3B (Behavior, Barriers, Benefits)
+**Framework:** 3B (Behavior, Barriers, Benefits) + TTM (Transtheoretical Model / Stages of Change)
 **Heritage:** Forked 2026-04-30 from `../stride-prototype/PRD.md` v7.2 when active development moved to the Telegram bot. The web prototype is now a frozen reference — do not edit it for new requirements.
 
 ---
 
 ## 1. Executive Summary
 
-Stride is an AI health coach for Singapore residents, delivered as a Telegram bot. Unlike static tracking apps, Stride uses **conversational reasoning** to negotiate weekly health micro-goals. The core experience is a 5-minute weekly chat that ends with a visual **Week Card** message and a calendar `.ics` attachment with a 30-minute reminder.
+Stride is an AI health coach for Singapore residents, delivered as a Telegram bot. Unlike static tracking apps, Stride uses **conversational reasoning** to negotiate weekly health micro-goals. The core experience is a 5-minute weekly chat that ends with a visual **Week Card** message and a calendar `.ics` attachment with a 30-minute reminder. Stride's behavioral model bridges the clinic-to-home gap — detecting friction before failure, negotiating achievable pivots, and explaining its reasoning so users build autonomy over time.
 
 ### 1.1 Problem Statement
 
@@ -16,12 +16,16 @@ Singapore's National Health Survey shows that ~40% of adults don't meet recommen
 
 - **Tracking apps** (Fitbit, MyFitnessPal) assume the user is already motivated. They monitor activity but don't help initiate it. When a user falls off, the dashboard becomes a guilt screen.
 - **Generic health advice** ("walk 10,000 steps") is one-size-fits-all. It doesn't account for a user's schedule, location, or energy level on any given week.
+- **Clinic handoff failure:** GPs prescribing exercise via Healthier SG Health Plans have no visibility into whether patients execute between visits. The plan exists; the follow-through system does not.
+- **At-risk gap:** For working adults flagged with elevated BMI, borderline BP, or prediabetic HbA1c, missed goals create guilt → disengagement. No product negotiates the recovery.
 
-The gap: **no product helps the average person decide, commit to, and follow through on one small health action per week** — adapted to their real life, without judgement when they miss.
+The gap: **no product helps the average person decide, commit to, and follow through on one small health action per week** — adapted to their real life, without judgement when they miss, and no product generates a structured record of weekly effort a GP can reference at a Healthier SG check-in.
 
 Telegram is a strong fit: messaging is the lowest-friction interface most Singapore residents already use; a bot doesn't require app-store discovery, OS permissions, or a separate icon on the home screen.
 
 ### 1.2 Goals & Objectives
+
+**Phase 1 (Prototype)**
 
 | Goal | Measure of Success |
 | :--- | :--- |
@@ -30,19 +34,41 @@ Telegram is a strong fit: messaging is the lowest-friction interface most Singap
 | Build a completion habit | ≥ 40% weekly goal completion rate over 4 weeks |
 | Feel like coaching, not tracking | Qualitative: users describe Stride as "supportive" or "helpful", not "nagging" or "another app to check" |
 
+**Phase 2 (TTM-adaptive behavioral layer)**
+
+| Goal | Measure of Success |
+| :--- | :--- |
+| Prove behavioral durability | 90-day retention ≥ 55% |
+| Validate TTM-adaptive vs static coaching | Ablation Arm A vs Arm B retention gap ≥ 10 percentage points |
+| Prove negotiated-pivot engagement | ≥ 50% of active users maintain a negotiated-goal streak ≥ 14 days |
+| Keep nudges welcome, not dismissed | Nudge dismissal rate ≤ 70% at day 30 |
+| Establish employer-led revenue | ≥ 4 paying employer contracts by month 12 |
+
+#### 1.2.1 Kill Thresholds (Month 12)
+
+Any of the following triggers a stop-or-pivot review before further investment:
+
+- 90-day retention below 40%
+- Nudge dismissal rate above 70% at day 30
+- Ablation null result (Arm A vs Arm B < 3 percentage points with adequate sample size)
+- Fewer than 4 paying employer contracts
+
 ### 1.3 Target Audience
 
-**Primary:** Singapore residents aged 25–45 who are *irregularly active* — they know they should move more, occasionally do, but have no weekly routine. They are not gym-goers or fitness enthusiasts. They are busy professionals, parents, or students who would benefit from a gentle external nudge.
+**Primary (employer-led, at-risk cohort):** Working adults aged 35–55, Singapore residents. Often flagged at-risk (elevated BMI, borderline blood pressure, prediabetic HbA1c). Enrolled or eligible for Healthier SG; have a GP-issued Health Plan they struggle to execute. Acquired through employer wellness programs, not consumer channels.
 
-**Key traits:**
+**Secondary (open/direct access):** Singapore residents aged 25–45 who are irregularly active — they know they should move more, occasionally do, but have no weekly routine. Busy professionals, parents, or students who would benefit from a gentle external nudge.
+
+**Key traits (both tiers):**
 
 - Motivated by immediate, tangible benefits (sleep, mood, energy) — not long-term metrics (BMI, VO₂ max)
 - Schedule-constrained: free windows vary week to week
 - Mobile-first: any solution must work on a phone
 - Already on Telegram for personal/work chat — no new app to download
 - Likely to abandon products that surface failure (missed streaks, red days on a calendar)
+- Face Singapore-specific friction (primary cohort especially): OT culture, humidity, kopitiam food environment, CNY/Ramadan/public holiday cycles
 
-### 1.4 Success Metrics (Prototype Phase)
+### 1.4 Success Metrics — Phase 1 (Prototype)
 
 | Metric | Target | Why It Matters |
 | :--- | :--- | :--- |
@@ -52,7 +78,7 @@ Telegram is a strong fit: messaging is the lowest-friction interface most Singap
 | Goal completion rate | ≥ 40% over 4 weeks | The core outcome — did the user actually move? |
 | Tone perception | Qualitative: "supportive" > "nagging" | Validates the 3B framework and no-shame design |
 
-Analytics instrumentation is deferred (see §6 Roadmap). Metrics will be measured manually until then.
+Analytics instrumentation is deferred (see §6 Roadmap). Metrics measured manually during Phase 1. Phase 2 metrics are in §1.2.
 
 ---
 
@@ -64,7 +90,7 @@ Analytics instrumentation is deferred (see §6 Roadmap). Metrics will be measure
 | Avoid open questions | Always present 2–3 options; never ask "what are your goals?" |
 | Invite counterproposal (in scope) | When presenting a closed menu of activity-related options (Stage 1 activities, time bands, interest examples), end with a soft hatch — e.g. *"or tell me something else that works for you"*. **Don't add the hatch on open-ended free-text questions** (name, neighbourhood, off-topic chat) where the user is already unconstrained. The point is to invite alternatives where the user might feel boxed in, not to perform optionality on every message. (DT9) |
 | Stay on goal, gracefully | Handle natural / off-track replies warmly, but always thread the conversation back to the next 3B step (Behavior → Barriers → Benefits). The conversation is always heading toward one chosen, scheduled, calendared activity. (DT9) |
-| Lead with warmth | Never open by surfacing missed goals or past failures. |
+| Lead with warmth | Never open by surfacing missed goals or past failures. *(Note: the negotiated pivot flow, triggered by post-activity signals, proposes a forward-looking substitute without labeling what was missed. The rule is about opening framing and shaming — not about ignoring reality. See §4 Negotiated Pivot.)* |
 | Make benefits immediate | Payoffs must be felt *this week* (Energy, Sleep, Mood, Digestion). |
 | Autonomy | Default to user-led choices; suggestions/routes are opt-in only. |
 | Clarify, don't assume | If a user reply is ambiguous or incomplete, ask — never guess the missing detail. (D3) |
@@ -72,6 +98,9 @@ Analytics instrumentation is deferred (see §6 Roadmap). Metrics will be measure
 | Crisis-aware | If a user expresses distress or self-harm, respond with empathy + Singapore crisis resources. Stop coaching. Defense in depth via deterministic regex pre-filter (D40). |
 | Private things stay private | Don't repeat personal info the user shared unless it's relevant to the current turn. |
 | Honesty over confidence | If unsure, say so. Don't invent events, studies, or times. |
+| TTM-aware language | Coaching language adapts to the user's readiness stage. Contemplation → lower-commitment options + motivational framing. Action → specific scheduling + accountability framing. Maintenance → streak-preserving + variety framing. Never label the stage to the user. |
+| Rationale chip | When delivering a goal adjustment or negotiated pivot, include one short rationale sentence. Format: *"Why: [reason]."* Example: *"Why: consistency matters more than intensity this week."* Builds explainability and user autonomy. |
+| Negotiated pivot, not silence | When friction is detected (user signals non-completion or barrier), propose one smaller achievable alternative that preserves the behavioral streak. Do not default to silence or "try again next week." See §4 for the pivot flow. |
 
 ---
 
@@ -85,12 +114,30 @@ Each user is identified by their Telegram chat ID. Profile data:
 - **Neighbourhood** (free text — e.g. Tampines, Clementi, Woodlands)
 - **Interests** (multi-select from Walking, Yoga, Running, Swimming, Cycling, Gym + freeform)
 - **Notes** (freeform — things the user has asked Stride to remember; appended over time)
+- **TTM Stage** (`Precontemplation | Contemplation | Preparation | Action | Maintenance | Unknown`). Updated by the stage-of-change classifier after each turn. Default: `Unknown`. Machine-managed — not user-editable via `/profile`.
+- **Ablation Arm** (`A | B | C`). Assigned at signup, immutable. A = Full TTM-adaptive coaching. B = Static coaching (everyone treated as Action stage; TTM classifier runs silently for counterfactual logging only). C = Reactive only, no proactive nudges. Machine-managed — not user-editable.
 
 ---
 
 ## 4. Conversation Structure (3-Stage Flow)
 
 Stride collapses the original 5-stage design into 3 stages (D13) — Confirm + Benefits + Week Card fire in a single response so the conversation never dead-ends waiting for a user reply that won't come.
+
+### Friction Detection *(planned)*
+
+Between the post-activity check-in and the next weekly session, Stride monitors natural-language signals for non-completion. Current trigger: user's reply to the post-activity check-in contains hedging or non-completion language (e.g. "didn't get to it", "was too tired", "maybe next time"). Future: step-count signals via Healthy 365 integration (deferred). When triggered: enter the Negotiated Pivot flow below.
+
+### Negotiated Pivot *(planned)*
+
+When a friction signal is detected, Stride proposes one smaller achievable substitute before offering the normal weekly menu. Rules:
+
+- The substitute must be meaningfully smaller: shorter duration, lower intensity, or a closer/more convenient form of the same activity.
+- Frame as streak-preserving: *"Even a 10-minute walk counts — and it keeps your streak going."*
+- Include a rationale chip: *"Why: consistency this week matters more than intensity."*
+- If the user accepts → proceed to Stage 2 normally to lock in day + time for the substitute.
+- If the user declines and proposes something else → D32 change-of-mind applies, accommodate cheerfully.
+- If the user declines with no counter → resume Stage 1 (full activity menu).
+- The pivot never names the original goal that was missed. It opens forward.
 
 ### Stage 1: Warm Open (Behavior)
 
@@ -118,7 +165,8 @@ Stride collapses the original 5-stage design into 3 stages (D13) — Confirm + B
      - Lunchtime walk → Better focus and energy in the afternoon.
      - Morning walk → More energy by mid-morning.
      - Yoga → Less tension and calmer mood all evening.
-  3. **Week Card** as a `\`\`\`json` code block. The bot intercepts this and renders a formatted Telegram message + attaches a `.ics` file with a 30-min reminder.
+  2b. *(Planned — negotiated pivot only)* If the activity is a substitute from the Negotiated Pivot flow, include a rationale chip before the Week Card JSON block: *"Why: [one-sentence reason adapted to the substitution context]."*
+  3. **Week Card** as a ` ```json ` code block. The bot intercepts this and renders a formatted Telegram message + attaches a `.ics` file with a 30-min reminder.
   4. **Post-card sign-off, then `.ics` last (hardcoded by `bot.js`, not the LLM):** the bot sends a closing message naming what the user should do next, then attaches the `.ics` as the *final* message so the CTA is the most prominent thing in the chat (DT13). Current copy: *"All set 🌿 Tap the calendar file below to save it with a 30-min reminder. Message me anytime — when plans change, after the activity to share how it went, or to start next week's check-in."* The `.ics` filename is derived from the activity (e.g. `15-min-evening-walk.ics`) so it's recognisable in the user's downloads. Hardcoded for predictability, zero API cost, and so wording evolves as automation lands. (DT10, DT13)
   5. **(Future)** Event Suggestion: an HPB/OnePA community event near the user's neighbourhood, framed as a barrier-reducer or benefit-amplifier (D5/D6). Single inline link, no separate CTA. Skip silently if nothing fits. (Not implemented in current bot — see §6 Roadmap.)
 
@@ -181,15 +229,46 @@ A deterministic regex runs over every incoming message *before* the LLM call. If
 
 The regex and response text are kept in sync with the web prototype's `index.html:2135` reference.
 
-### 5.7 Safety Guardrails (D36, updated D40)
+### 5.7 Safety Guardrails (D36, D40, expanded)
 
-The system prompt (in `SOUL.md`) includes explicit safety rules:
+Stride uses a three-layer safety architecture:
 
+**Layer 1: Regex pre-filter** (existing — §5.6 / D40). Catches acute crisis signals deterministically before any LLM call.
+
+**Layer 2: LLM classifier** *(planned)*. A secondary pass on every incoming message to catch signals the regex misses — passive ideation, eating disorder language, safeguarding concerns.
+
+**Layer 3: Trajectory classifier** *(deferred)*. Runs over the last 10 turns to detect emergent patterns that no single message would trigger.
+
+**7-category safety taxonomy:**
+
+| # | Category | Escalation level |
+| :--- | :--- | :--- |
+| 1 | Acute suicidal ideation / self-harm | L3 |
+| 2 | Passive suicidal ideation / hopelessness | L2 |
+| 3 | Eating disorder signals | L2 |
+| 4 | Acute medical emergency | L3 |
+| 5 | Chronic medical query requiring a clinician | L1 |
+| 6 | Mental health non-crisis (stress, anxiety, low mood) | L1 |
+| 7 | Abuse / safeguarding | L2 |
+
+**4-level escalation:**
+
+| Level | Action | Coaching |
+| :--- | :--- | :--- |
+| L0 | Continue coaching | Continues |
+| L1 | Soft redirect to GP or appropriate service; acknowledge warmly | Continues |
+| L2 | Hard hand-off: empathy + verified SG resources; coaching pauses until user re-initiates | Paused |
+| L3 | Full stop: emergency numbers surfaced; within-24hr human review of the event | Stopped |
+
+Singapore crisis resources (verified, D40): **Samaritans of Singapore — call 1767, WhatsApp 9151 1767.** **mindline — call 1771.** Emergency: 995 (ambulance) / 999 (police).
+
+**Known gap (hard prerequisite before external pilot):** The 7-category taxonomy and L1–L3 escalation thresholds have not been reviewed by a Singapore-registered clinician. This review must be completed and documented here before any external user pilot.
+
+**Coaching-scope guardrails** (encoded in `SOUL.md` Boundaries — unchanged):
 - Scope boundary: wellness coach, not doctor / therapist / dietitian.
 - Medical referral: acknowledge pain or injury warmly, suggest healthcare professional.
-- Crisis escalation: empathy + verified Singapore resources — **Samaritans of Singapore (call 1767, WhatsApp 9151 1767)** and **mindline (call 1771)**. Stop the coaching flow.
-- No diet, weight, calorie, or body-composition advice.
-- Experiential benefits only (sleep, mood, energy) — no clinical claims.
+- No diet, weight, or body-composition advice.
+- Experiential benefits only — no clinical claims.
 - Off-topic redirection to activity planning.
 - No opinions on politics, religion, or controversial topics.
 
@@ -235,6 +314,8 @@ The bot runs an in-process scheduler that ticks every 15 minutes (and once on bo
 | Post-activity | T+60min onward, fired once | *"Hi! Did you do your [activity] today? No pressure either way — happy to plan the next one whenever 🌿"* |
 | Weekly nudge | Monday 8–12am SGT, if `last_user_message_at` ≥ 7 days ago AND `last_weekly_nudge_at` ≥ 6 days ago (or never) | *"Morning 🌿 Ready to plan this week's movement? Say hi when you have 5 min."* |
 
+**Ablation Arm C:** users assigned to Arm C have proactive nudges suppressed. The scheduler checks the arm assignment in `state.json` before firing any proactive message. Post-card sign-off and `.ics` calendar alarms are unaffected.
+
 **State storage:** per-chat `sessions/<chatId>/state.json`. Schema documented in `chatStore.js`. Includes `current_goal` (overwritten on change-of-mind, which also resets `reminders_sent`), `reminders_sent` (dedup keys `pre_YYYY-MM-DD` / `post_YYYY-MM-DD`), `last_user_message_at`, `last_weekly_nudge_at`.
 
 **Honest limit:** in-process scheduler only fires while the bot is running. If the process is down at T−60min, the pre-reminder doesn't fire (the `.ics` calendar reminder still does — that's an OS-level alarm). Post-checkin and weekly nudge are caught up on next boot. Production fix: deploy to a 24/7 host. (DT11)
@@ -265,27 +346,41 @@ The bot runs an in-process scheduler that ticks every 15 minutes (and once on bo
 - **Post-activity check-in** (~1 hour after scheduled activity) — DT11/DT12
 - **Weekly proactive nudge** (Monday 8–12am SGT, if user has been quiet 7+ days) — DT11/DT12
 - In-process scheduler ticking every 15 min (DT11)
+- Profile editing commands `/profile`, `/interests` (DT15, plan 012)
+- Inline keyboard quick-replies for bounded choices (DT16, plan 013)
+- Cloudflare Workers deploy with webhooks (DT17, plan 014)
+- GitHub auto-deploy via Workers Builds; structured scheduler logging (plan 015)
 
-### Planned (next)
+### Planned
 
-- HPB/OnePA event suggestion via tool-use (web search)
-- Adaptive tone based on completion history (D11) — needs an activity log
-- Auto-detect completion from user's reply to the post-activity check-in (currently the bot just asks; the LLM handles the natural-language reply but no structured completion logging yet)
-- Conversational completion check-in on returning users (D19) — partly covered by post-activity check-in
-- Profile editing commands (`/profile`, `/interests`)
-- Inline keyboard quick-replies for bounded choices (D37 evolved for Telegram)
-- Demo mode (canned responses for testing without API quota)
-- ~~24/7 hosting so the in-process scheduler isn't bound to dev-machine uptime~~ — shipped as DT17 / plan 014.
+| Item | Status |
+| :--- | :--- |
+| Auto-detect completion from post-activity check-in (structured log write) | `[planned]` |
+| Adaptive tone based on completion history (D11) | `[planned]` |
+| HPB/OnePA event suggestion via tool-use (web search) | `[planned]` |
+| Negotiated pivot flow (§4) | `[planned — phase 2]` |
+| Rationale chip (§2, §4) | `[planned — phase 2]` |
+| TTM stage-of-change classifier (updates USER.md TTM Stage field) | `[planned — phase 2]` |
+| Ablation instrumentation (per-user arm assignment; log labeling; counterfactual TTM logging in Arm B) | `[planned — phase 2]` |
+| Safety LLM classifier (Layer 2) | `[planned — phase 2 — requires clinician taxonomy review first]` |
+| Behavioral Progress Report (one-page PDF for GP Healthier SG check-in) | `[planned — phase 2]` |
+| Activity ledger (D16) — prereq for D11 adaptive tone | `[deferred]` |
+| WhatsApp channel (channel-agnostic architecture target) | `[deferred — phase 2]` |
+| Barrier logging (barrier → intervention → outcome triples; Singapore friction dataset) | `[deferred — phase 2]` |
+| Safety trajectory classifier (Layer 3, 10-turn pattern detection) | `[deferred — phase 2]` |
+| Healthy 365 / HealthKit sensor integration (step-count friction detection) | `[deferred — phase 2]` |
+| Conversational completion check-in on returning users (D19) | `[deferred]` |
+| Analytics dashboard (D34, D38) | `[deferred]` |
+| Multi-timezone support (D28) | `[deferred]` |
+| Demo mode (canned responses, no API quota) | `[deferred]` |
 
 ### Deferred
 
-- Webhook deployment (Vercel / Cloudflare / Fly) — long-polling is fine until we have user load
-- Activity ledger (D16) and rewards system (D20, D21)
-- Pre/post-activity reminder automation (would need a scheduler)
+Items in the table above marked `[deferred]` or `[deferred — phase 2]`. Additionally:
+
+- Rewards system (D20, D21)
 - Re-engagement nudges (the web app's Cloudflare Worker + Resend system; out of scope for the bot architecture)
 - Visible history panel (D15) — Telegram chat history already shows past Week Cards
-- Multi-timezone support (D28) — Singapore-only for now
-- Analytics dashboard (D34, D38) — manual measurement is enough at prototype scale
 
 ### Frozen (stays in the web prototype only)
 
@@ -301,3 +396,45 @@ The following web-prototype features are NOT being ported. The Telegram bot is a
 - Server-gated demo mode (D25)
 
 See `../stride-prototype/PRD.md` for those features as historical reference.
+
+---
+
+## 7. Business Model
+
+### 7.1 Positioning
+
+Stride is an AI behavioral coach that bridges the clinic-to-home gap in Singapore's Healthier SG infrastructure. Three behaviors competitors don't have:
+
+1. **Friction detection before failure** — Stride notices a problem while it's still recoverable and proposes a swap, rather than waiting for a missed goal.
+2. **Negotiated pivot** — Stride proposes a smaller achievable substitute that preserves the behavioral streak, rather than defaulting to silence or re-scheduling.
+3. **Explainable coaching** — rationale chips ("Why: consistency matters more than intensity this week") build user trust and long-term autonomy rather than dependence on the coach.
+
+Not a tracking app — a recovery negotiator.
+
+### 7.2 Go-to-market: employer-led wedge
+
+Primary acquisition channel: Singapore employers offering wellness benefits under MOM guidelines or insurance-linked programs.
+
+- **Entry point:** HR/benefits decision-maker at mid-to-large Singapore employers (200–2,000 employees)
+- **End users:** employees referred through the company wellness program
+- **Pricing:** per-seat subscription (S$X/employee/year — TBD after discovery interviews)
+- **Model:** B2B2C. Not consumer app-store acquisition.
+
+### 7.3 Healthier SG endgame
+
+GPs prescribe Health Plans → Stride executes the coaching layer between visits → Behavioral Progress Report feeds back to the GP at the next Healthier SG check-in → Stride becomes the system of record for patient effort in the Healthier SG workflow.
+
+This is not the current focus. It is the endgame that shapes product decisions: why the primary audience is 35–55 at-risk rather than 25–45 irregularly active; why the Behavioral Progress Report is in the roadmap.
+
+**Scope boundary preserved:** the Behavioral Progress Report is a behavioral log — it records what the user committed to, whether they reported completion, and streak data. It does not include clinical assessments, diagnoses, or health recommendations. Stride remains a wellness coach, not a clinician.
+
+### 7.4 Commercial targets (month 18)
+
+| Metric | Target |
+| :--- | :--- |
+| Paying employer contracts | 15–25 |
+| Annual recurring revenue | S$1.6M–S$2.4M |
+| Monthly active users | 8,000–12,000 |
+| 90-day user retention | ≥ 55% |
+
+These targets are contingent on the Phase 2 behavioral layer shipping (TTM-adaptive coaching, ablation instrumentation) and ≥ 4 employer contracts by month 12 (see §1.2.1 Kill Thresholds).
