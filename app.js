@@ -32,6 +32,7 @@ import {
 import { buildSystemPrompt } from "./prompts.js";
 import { extract, formatCard, buildIcs, nextOccurrence } from "./weekCard.js";
 import { triggers as crisisTriggers, CRISIS_RESPONSE } from "./crisisFilter.js";
+import { classify, safetyResponse } from "./safetyClassifier.js";
 import { buildReport } from "./report.js";
 
 // Structured event logger — matches scheduler.js pattern for Cloudflare Logs.
@@ -186,6 +187,23 @@ const AUTOREPORT_MENU = () =>
     .text("Quarterly", "arpt_quarterly")
     .row()
     .text("📆 Before my GP date", "arpt_appointment");
+
+// ICS caption that combines the Week Card details with the "All set" CTA,
+// so the single document message carries everything the user needs.
+function cardCaption(card) {
+  return [
+    "🌿 *Your week ahead*",
+    "",
+    `*Activity:* ${card.activity}`,
+    `*Duration:* ${card.duration}`,
+    `*When:* ${card.day}, ${card.time}`,
+    `*Where:* ${card.location}`,
+    "",
+    `_${card.benefit}_`,
+    "",
+    "All set 🌿 Tap to save to your calendar — it comes with a 30-min reminder. Message me after your activity, or when you're ready for next week.",
+  ].join("\n");
+}
 
 const START_MESSAGE =
   "Hi 🌿 I'm Stride, your weekly movement coach.\n\n" +
@@ -389,15 +407,34 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
     // Fall through to LLM for a natural conversational reply.
   }
 
-  // Crisis pre-filter — deterministic short-circuit. (Plan 003 / DT7)
+  // Layer 1: crisis pre-filter — deterministic short-circuit. (Plan 003 / DT7)
   if (crisisTriggers(userText)) {
     await ctx.reply(CRISIS_RESPONSE);
-    await appendExchange(
-      chatId,
-      userText,
-      `[CRISIS_FILTER_TRIGGERED]\n${CRISIS_RESPONSE}`,
-    );
+    await appendExchange(chatId, userText, `[CRISIS_FILTER_TRIGGERED]\n${CRISIS_RESPONSE}`);
     return;
+  }
+
+  // Layer 2: LLM safety classifier — catches signals Layer 1 misses. (Plan 023)
+  // ⚠️  Taxonomy requires clinician review before external pilot (PRD §5.7).
+  const { category, level } = await classify(userText, llm, model);
+  if (level !== "L0") {
+    const copy = safetyResponse(category);
+    if (copy) {
+      await ctx.reply(copy, { parse_mode: "Markdown" });
+      await appendExchange(chatId, userText, `[SAFETY_L${level.slice(1)}_CAT${category}]\n${copy}`);
+      if (level === "L2" || level === "L3") {
+        await clearPendingAction(chatId);
+        await clearPendingPivot(chatId);
+      }
+      if (level === "L3") {
+        // Flag for human review within 24h — appears as error in Cloudflare Logs.
+        console.error(
+          JSON.stringify({ event: "safety_l3_review_required", ts: new Date().toISOString(), chatId, category }),
+        );
+      }
+      log("safety_classifier", { chatId, category, level, arm });
+      return;
+    }
   }
 
   await ctx.replyWithChatAction("typing");
@@ -493,9 +530,11 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
     });
   }
 
-  if (cleaned) {
+  // Only send cleaned text when there is no card — the card path sends a single
+  // ICS document with all the details in its caption.
+  if (cleaned && !card) {
     const opts = { parse_mode: "Markdown" };
-    if (buttonKeyboard && !card) opts.reply_markup = buttonKeyboard;
+    if (buttonKeyboard) opts.reply_markup = buttonKeyboard;
     await ctx.reply(cleaned, opts).catch(async () => {
       const plain = { ...opts };
       delete plain.parse_mode;
@@ -504,8 +543,6 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
   }
 
   if (card) {
-    await ctx.reply(formatCard(card), { parse_mode: "Markdown" });
-
     const scheduled = nextOccurrence(card.day, card.time);
     if (scheduled) {
       const yyyy = scheduled.getFullYear();
@@ -540,13 +577,14 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
     if (ics) {
       const filename = `${slugifyActivity(card.activity)}.ics`;
       await ctx.replyWithDocument(new InputFile(ics, filename), {
-        caption:
-          "All set 🌿 Tap to save to your calendar — it comes with a 30-min reminder.\n\n" +
-          "Message me after your activity to share how it went, or whenever you're ready for next week.",
+        caption: cardCaption(card),
+        parse_mode: "Markdown",
       });
     } else {
+      // No ICS (unparseable day/time) — send card as text with the CTA.
       await ctx.reply(
-        "All set 🌿 Message me after your activity, or whenever you're ready for next week.",
+        formatCard(card) + "\n\nAll set 🌿 Message me after your activity, or when you're ready for next week.",
+        { parse_mode: "Markdown" },
       );
     }
   }
