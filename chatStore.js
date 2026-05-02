@@ -6,6 +6,7 @@
 //   <chatId>/MEMORY.md           — current-day conversation log
 //   <chatId>/memory/YYYY-MM-DD.md — archived daily logs
 //   <chatId>/state.json          — machine state (scheduler, pending actions, choices)
+//   <chatId>/ledger.json         — activity ledger (goal history + completion outcomes)
 
 import { storage } from "./storage.js";
 
@@ -15,6 +16,8 @@ const USER_TEMPLATE = `# USER.md
 - Name:
 - Location:
 - Interests:
+- TTM Stage: Unknown
+- Ablation Arm:
 
 ## Notes
 (Things the user has asked Stride to remember go here, one bullet per item.)
@@ -34,6 +37,10 @@ function archiveKey(chatId, date) {
 
 function stateKey(chatId) {
   return `${chatId}/state.json`;
+}
+
+function ledgerKey(chatId) {
+  return `${chatId}/ledger.json`;
 }
 
 function todayStamp() {
@@ -118,8 +125,10 @@ export async function appendExchange(chatId, userText, assistantText) {
   await s.write(memoryKey(chatId), existing + block);
 }
 
-// Update the Profile section of USER.md from a {name, location, interests}
-// payload. Preserves the Notes section if present.
+// Update the Profile section of USER.md from a profile object.
+// Preserves the Notes section and any unrecognised fields.
+// Pass the full profile object (including ttmStage and ablationArm) to avoid
+// wiping those fields; callers should read the current profile and merge.
 export async function writeUserProfile(chatId, profile) {
   const s = storage();
   const current = (await s.read(userKey(chatId))) ?? USER_TEMPLATE;
@@ -132,6 +141,8 @@ export async function writeUserProfile(chatId, profile) {
     `- Name: ${profile.name || ""}`,
     `- Location: ${profile.location || ""}`,
     `- Interests: ${interests}`,
+    `- TTM Stage: ${profile.ttmStage || "Unknown"}`,
+    `- Ablation Arm: ${profile.ablationArm || ""}`,
   ].join("\n");
 
   const updated = current.replace(
@@ -141,8 +152,7 @@ export async function writeUserProfile(chatId, profile) {
   await s.write(userKey(chatId), updated);
 }
 
-// Read the Profile section out of USER.md as a structured object. Used by
-// /profile menu rendering and isNewUser. (Plan 012)
+// Read the Profile section out of USER.md as a structured object.
 export async function readUserProfile(chatId) {
   const text = await readUser(chatId);
   const m = text.match(/## Profile([\s\S]*?)(?=\n## |\n*$)/);
@@ -156,7 +166,35 @@ export async function readUserProfile(chatId) {
   const interests = interestsRaw
     ? interestsRaw.split(/\s*,\s*/).filter(Boolean)
     : [];
-  return { name: pick("Name"), location: pick("Location"), interests };
+  return {
+    name: pick("Name"),
+    location: pick("Location"),
+    interests,
+    ttmStage: pick("TTM Stage") || "Unknown",
+    ablationArm: pick("Ablation Arm") || "",
+  };
+}
+
+// Surgical patch for TTM Stage field — does not touch other profile fields.
+export async function writeTtmStage(chatId, stage) {
+  const s = storage();
+  const current = (await s.read(userKey(chatId))) ?? USER_TEMPLATE;
+  const updated = current.replace(
+    /- TTM Stage:[ \t]*.*/,
+    `- TTM Stage: ${stage}`,
+  );
+  await s.write(userKey(chatId), updated);
+}
+
+// Surgical patch for Ablation Arm field — does not touch other profile fields.
+export async function writeAblationArm(chatId, arm) {
+  const s = storage();
+  const current = (await s.read(userKey(chatId))) ?? USER_TEMPLATE;
+  const updated = current.replace(
+    /- Ablation Arm:[ \t]*.*/,
+    `- Ablation Arm: ${arm}`,
+  );
+  await s.write(userKey(chatId), updated);
 }
 
 export async function reset(chatId) {
@@ -164,6 +202,7 @@ export async function reset(chatId) {
   await s.write(userKey(chatId), USER_TEMPLATE);
   await s.write(memoryKey(chatId), freshMemory());
   await s.delete(stateKey(chatId));
+  await s.delete(ledgerKey(chatId));
 }
 
 // True until ALL THREE Profile fields are filled (name, location, interests).
@@ -173,6 +212,86 @@ export async function reset(chatId) {
 export async function isNewUser(chatId) {
   const profile = await readUserProfile(chatId);
   return !profile.name || !profile.location || profile.interests.length === 0;
+}
+
+// --- Activity ledger (per-chat ledger.json) ---------------------------------
+
+// Append a new goal entry. Called when a Week Card is generated.
+export async function appendLedgerEntry(chatId, entry) {
+  const s = storage();
+  const raw = await s.read(ledgerKey(chatId));
+  const entries = raw ? JSON.parse(raw) : [];
+  entries.push({ ...entry, date: entry.date || todayStamp() });
+  await s.write(ledgerKey(chatId), JSON.stringify(entries, null, 2));
+}
+
+// Update the completion outcome for a specific date's entry.
+// Uses findLastIndex so repeated same-day entries resolve to the most recent.
+export async function updateLedgerCompletion(chatId, date, completed) {
+  const s = storage();
+  const raw = await s.read(ledgerKey(chatId));
+  if (!raw) return;
+  const entries = JSON.parse(raw);
+  let idx = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].date === date) { idx = i; break; }
+  }
+  if (idx === -1) return;
+  entries[idx].completed = completed;
+  await s.write(ledgerKey(chatId), JSON.stringify(entries, null, 2));
+}
+
+// Compute a 4-week summary for system prompt injection.
+// Returns { completionRate, streak, lastActivity, gapDays } or null if no entries.
+export async function getLedgerSummary(chatId, lastNDays = 28) {
+  const s = storage();
+  const raw = await s.read(ledgerKey(chatId));
+  if (!raw) return null;
+  let entries;
+  try { entries = JSON.parse(raw); } catch { return null; }
+  if (!entries.length) return null;
+
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - lastNDays * 24 * 60 * 60 * 1000);
+  const window = entries.filter((e) => new Date(e.date) >= cutoff);
+  if (!window.length) return null;
+
+  // Completion rate over entries with known outcomes
+  const decided = window.filter((e) => e.completed !== null);
+  const completionRate = decided.length
+    ? Math.round((decided.filter((e) => e.completed).length / decided.length) * 100) / 100
+    : null;
+
+  // Streak: consecutive 7-day weeks (from most recent) with ≥1 completion
+  let streak = 0;
+  const weekBuckets = [];
+  for (let w = 0; w < 4; w++) {
+    const wEnd = new Date(now.getTime() - w * 7 * 24 * 60 * 60 * 1000);
+    const wStart = new Date(wEnd.getTime() - 7 * 24 * 60 * 60 * 1000);
+    weekBuckets.push(entries.some((e) => {
+      const d = new Date(e.date);
+      return d >= wStart && d < wEnd && e.completed === true;
+    }));
+  }
+  for (const had of weekBuckets) {
+    if (had) streak++;
+    else break;
+  }
+
+  // Last completed activity
+  const lastCompleted = [...entries].reverse().find((e) => e.completed === true);
+
+  // Gap: days since most recent entry of any kind
+  const mostRecent = entries[entries.length - 1];
+  const gapMs = now.getTime() - new Date(mostRecent.date).getTime();
+  const gapDays = Math.floor(gapMs / (24 * 60 * 60 * 1000));
+
+  return {
+    completionRate,
+    streak,
+    lastActivity: lastCompleted?.activity ?? null,
+    gapDays,
+  };
 }
 
 // --- Scheduler & UI state (per-chat state.json) ----------------------------
@@ -185,6 +304,7 @@ const EMPTY_STATE = () => ({
   pending_action: null,
   pending_choices: [],
   pick_turn: 0,
+  pending_pivot: null,
 });
 
 export async function readState(chatId) {
@@ -253,6 +373,18 @@ export async function setPendingAction(chatId, action) {
 export async function clearPendingAction(chatId) {
   const state = await readState(chatId);
   state.pending_action = null;
+  await writeState(chatId, state);
+}
+
+export async function setPendingPivot(chatId, pivotData) {
+  const state = await readState(chatId);
+  state.pending_pivot = pivotData;
+  await writeState(chatId, state);
+}
+
+export async function clearPendingPivot(chatId) {
+  const state = await readState(chatId);
+  state.pending_pivot = null;
   await writeState(chatId, state);
 }
 

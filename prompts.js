@@ -1,7 +1,9 @@
 // Assemble the system prompt by reading and concatenating the four sources:
 //   AGENTS.md (workspace rules) + SOUL.md (personality)
 //   per-chat USER.md           + per-chat MEMORY.md
-// Plus a small "Current context" header with today/timeOfDay computed at call time.
+// Plus dynamic blocks: TTM coaching guidance (Plan 018) and activity history
+// summary (Plan 016). Injected between SOUL.md and USER.md / between USER.md
+// and MEMORY.md respectively.
 //
 // AGENTS.md and SOUL.md can be supplied two ways:
 //   (a) bundled as JS strings via setBundledPrompts() — used by the Workers
@@ -9,7 +11,7 @@
 //   (b) read from disk at request time — used in local dev so edits to the
 //       .md files are picked up without a rebuild.
 
-import { readUser, readMemoryForPrompt, isNewUser } from "./chatStore.js";
+import { readUser, readMemoryForPrompt, readUserProfile, isNewUser, getLedgerSummary } from "./chatStore.js";
 
 const SEPARATOR = "\n\n---\n\n";
 
@@ -83,6 +85,63 @@ Once Name, Location, AND Interests are all filled in (i.e. the user has just ans
 
 The bot will strip the ONBOARD_COMPLETE line from the visible reply and persist the values into USER.md.`;
 
+// TTM stage-specific coaching language blocks (Plan 018).
+// Only injected for Arm A and Arm C (not Arm B).
+const TTM_LANGUAGE = {
+  Unknown: `You have no activity history for this user yet. Default to Action-stage language: warm, forward-moving, practical.`,
+  Contemplation: `This user is in the **Contemplation** stage — they're thinking about moving but haven't committed yet.
+- Explore, don't push. Ask one gentle question about what makes starting feel hard.
+- Offer the lowest-friction option first (shortest duration, most convenient location).
+- Celebrate any expression of intent: "The fact that you're thinking about it already matters."
+- Avoid pressure. One small, easy win matters more than the right answer.`,
+  Preparation: `This user is in the **Preparation** stage — they've made some sporadic effort and intend to build.
+- Build on recent efforts. Acknowledge what they've already done.
+- Scheduling specifics remove barriers — be concrete about day/time.
+- "You've already taken the first step — let's make this one stick."
+- Mid-difficulty options work well here (not too easy, not too ambitious).`,
+  Action: `This user is in the **Action** stage — actively setting and completing goals.
+- Affirm and build identity: "You're someone who moves — let's keep that going."
+- Offer slightly more ambitious options than last time (same type, +5 min, or new terrain).
+- Celebrate streaks explicitly when present.
+- They're in a groove — keep the energy up without adding pressure.`,
+  Maintenance: `This user is in the **Maintenance** stage — consistent mover for 6+ weeks.
+- Expand their repertoire. Introduce variety: new location, activity type, or social element.
+- "You've built the habit — let's add some variety to keep it interesting."
+- Gently push beyond their comfort zone (new distance, new activity).
+- Focus on long-term sustainability and enjoyment, not motivation.`,
+};
+
+function buildTtmBlock(ttmStage) {
+  const lang = TTM_LANGUAGE[ttmStage] || TTM_LANGUAGE["Unknown"];
+  return `# TTM Coaching Guidance (current stage: ${ttmStage || "Unknown"})
+
+${lang}
+
+When you detect a shift in the user's readiness stage, emit on its own line (stripped from visible reply):
+[TTM: Contemplation]   (or Preparation, Action, Maintenance)
+Use at most once per session, only when confident. Stage can only advance — never regress.`;
+}
+
+function formatLedgerSummary(ledger) {
+  const lines = ["# Activity History (last 4 weeks)"];
+  if (ledger.completionRate !== null) {
+    const pct = Math.round(ledger.completionRate * 100);
+    lines.push(`- Completion rate: ${pct}%`);
+  }
+  if (ledger.streak > 0) {
+    lines.push(`- Current streak: ${ledger.streak} week${ledger.streak === 1 ? "" : "s"}`);
+  }
+  if (ledger.lastActivity) {
+    lines.push(`- Last completed: ${ledger.lastActivity}`);
+  }
+  if (ledger.gapDays === 0) {
+    lines.push(`- Days since last goal: 0 (active goal set)`);
+  } else {
+    lines.push(`- Days since last goal: ${ledger.gapDays}`);
+  }
+  return lines.join("\n");
+}
+
 export function getTimeContext() {
   const now = new Date();
   const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -96,19 +155,35 @@ export function getTimeContext() {
 
 export async function buildSystemPrompt(chatId) {
   const { todayDay, timeOfDay } = getTimeContext();
-  const [agents, soul, user, memory, newUser] = await Promise.all([
+  const [agents, soul, user, memory, newUser, profile, ledger] = await Promise.all([
     loadAgents(),
     loadSoul(),
     readUser(chatId),
     readMemoryForPrompt(chatId),
     isNewUser(chatId),
+    readUserProfile(chatId),
+    getLedgerSummary(chatId, 28),
   ]);
 
   const header = `# Current context\n\nToday is **${todayDay} ${timeOfDay}**.`;
 
   const sections = [header, agents];
   if (newUser) sections.push(ONBOARDING_PREAMBLE);
-  sections.push(soul, user, memory || "# MEMORY.md\n\n(no prior conversation in this chat)");
+
+  // TTM coaching block — injected for Arm A, C, and unassigned. Arm B gets
+  // static coaching but their stage is still detected and logged. (Plan 018/019)
+  if (profile.ablationArm !== "B") {
+    sections.push(buildTtmBlock(profile.ttmStage));
+  }
+
+  sections.push(soul, user);
+
+  // Activity history summary — omitted when no ledger entries exist. (Plan 016)
+  if (ledger) {
+    sections.push(formatLedgerSummary(ledger));
+  }
+
+  sections.push(memory || "# MEMORY.md\n\n(no prior conversation in this chat)");
 
   return sections.join(SEPARATOR);
 }

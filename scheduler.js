@@ -18,8 +18,10 @@ const NUDGE_HOUR_END = 12;                  // < 12:00 local
 import {
   listChats,
   readState,
+  readUserProfile,
   markReminderSent,
   markWeeklyNudgeSent,
+  setPendingAction,
 } from "./chatStore.js";
 
 function log(event, data = {}) {
@@ -53,21 +55,27 @@ export async function tick(bot) {
 }
 
 async function processChat(bot, chatId, now) {
-  const state = await readState(chatId);
+  const [state, profile] = await Promise.all([
+    readState(chatId),
+    readUserProfile(chatId),
+  ]);
+  const arm = profile.ablationArm || "unknown";
   const goal = state.current_goal;
 
   if (goal && goal.scheduled_iso) {
     const scheduledMs = Date.parse(goal.scheduled_iso);
     if (!Number.isNaN(scheduledMs)) {
-      await maybeFirePre(bot, chatId, state, goal, scheduledMs, now);
-      await maybeFirePost(bot, chatId, state, goal, scheduledMs, now);
+      await maybeFirePre(bot, chatId, state, goal, scheduledMs, now, arm);
+      await maybeFirePost(bot, chatId, state, goal, scheduledMs, now, arm);
     }
   }
 
-  await maybeFireWeeklyNudge(bot, chatId, state, now);
+  await maybeFireWeeklyNudge(bot, chatId, state, now, arm);
 }
 
-async function maybeFirePre(bot, chatId, state, goal, scheduledMs, now) {
+async function maybeFirePre(bot, chatId, state, goal, scheduledMs, now, arm) {
+  // Arm C: no proactive nudges
+  if (arm === "C") return;
   const key = `pre_${goal.scheduled_date}`;
   if (state.reminders_sent[key]) return;
   const triggerAt = scheduledMs - PRE_OFFSET_MS;
@@ -80,10 +88,12 @@ async function maybeFirePre(bot, chatId, state, goal, scheduledMs, now) {
     { parse_mode: "Markdown" },
   );
   await markReminderSent(chatId, key);
-  log("reminder_pre", { chatId, activity: goal.activity, scheduled: goal.scheduled_date });
+  log("reminder_pre", { chatId, activity: goal.activity, scheduled: goal.scheduled_date, arm });
 }
 
-async function maybeFirePost(bot, chatId, state, goal, scheduledMs, now) {
+async function maybeFirePost(bot, chatId, state, goal, scheduledMs, now, arm) {
+  // Arm C: no proactive nudges
+  if (arm === "C") return;
   const key = `post_${goal.scheduled_date}`;
   if (state.reminders_sent[key]) return;
   const triggerAt = scheduledMs + POST_OFFSET_MS;
@@ -95,10 +105,14 @@ async function maybeFirePost(bot, chatId, state, goal, scheduledMs, now) {
     { parse_mode: "Markdown" },
   );
   await markReminderSent(chatId, key);
-  log("reminder_post", { chatId, activity: goal.activity });
+  // Signal app.js to intercept the next reply as a completion signal
+  await setPendingAction(chatId, "await_checkin");
+  log("reminder_post", { chatId, activity: goal.activity, arm });
 }
 
-async function maybeFireWeeklyNudge(bot, chatId, state, now) {
+async function maybeFireWeeklyNudge(bot, chatId, state, now, arm) {
+  // Arm C: no proactive nudges
+  if (arm === "C") return;
   if (now.getDay() !== NUDGE_DAY) return;
   const hour = now.getHours();
   if (hour < NUDGE_HOUR_START || hour >= NUDGE_HOUR_END) return;
@@ -116,5 +130,5 @@ async function maybeFireWeeklyNudge(bot, chatId, state, now) {
     "Morning 🌿 Ready to plan this week's movement? Say hi when you have 5 min.",
   );
   await markWeeklyNudgeSent(chatId);
-  log("reminder_weekly", { chatId });
+  log("reminder_weekly", { chatId, arm });
 }

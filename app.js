@@ -11,18 +11,30 @@ import {
   appendExchange,
   writeUserProfile,
   readUserProfile,
+  writeTtmStage,
+  writeAblationArm,
   reset,
   setCurrentGoal,
   touchUserMessage,
   readState,
+  writeState,
   setPendingAction,
   clearPendingAction,
   setPendingChoices,
   consumePendingChoice,
+  setPendingPivot,
+  clearPendingPivot,
+  appendLedgerEntry,
+  updateLedgerCompletion,
 } from "./chatStore.js";
 import { buildSystemPrompt } from "./prompts.js";
 import { extract, formatCard, buildIcs, nextOccurrence } from "./weekCard.js";
 import { triggers as crisisTriggers, CRISIS_RESPONSE } from "./crisisFilter.js";
+
+// Structured event logger — matches scheduler.js pattern for Cloudflare Logs.
+function log(event, data = {}) {
+  console.log(JSON.stringify({ ts: new Date().toISOString(), event, ...data }));
+}
 
 // Turn an activity label into a safe, descriptive filename stem.
 // Examples: "15-min evening walk" → "15-min-evening-walk", "Morning yoga 🧘" → "morning-yoga".
@@ -35,6 +47,96 @@ function slugifyActivity(activity) {
     .slice(0, 60);
   return slug || "stride-activity";
 }
+
+// --- Completion detection (Plan 016) ----------------------------------------
+
+const YES_RE = /\b(yes|yep|did|done|went|completed|finished|yeah|yup)\b/i;
+const NO_RE  = /\b(no|nope|didn't|couldn't|forgot|missed|skipped|not today|wasn't able|didn't make it)\b/i;
+
+function detectCompletion(text) {
+  if (YES_RE.test(text)) return true;
+  if (NO_RE.test(text)) return false;
+  return null; // ambiguous — fall through to LLM
+}
+
+// --- In-conversation friction detection (Plan 017) ---------------------------
+
+const FRICTION_RE = /\b(not sure|too much|too tired|too busy|don't think i can|might be hard|probably can't|maybe too|not confident|struggling|feels like a lot)\b/i;
+
+// --- Pivot logic (Plan 017) --------------------------------------------------
+
+function parseDurationMinutes(durationStr) {
+  if (!durationStr) return 30;
+  const str = String(durationStr).toLowerCase();
+  const hourMatch = str.match(/(\d+)\s*hour/);
+  const minMatch = str.match(/(\d+)\s*min/);
+  if (hourMatch) return parseInt(hourMatch[1], 10) * 60 + (minMatch ? parseInt(minMatch[1], 10) : 0);
+  if (minMatch) return parseInt(minMatch[1], 10);
+  return 30; // fallback
+}
+
+// Strip a leading duration prefix from an activity label.
+// "30-min evening run" → "evening run", "15 min yoga" → "yoga"
+function simplifyActivity(activity) {
+  return String(activity || "")
+    .replace(/^\d+[\s-]*(min|minute|hour)[s]?[\s-]*/i, "")
+    .trim() || String(activity || "");
+}
+
+function computePivot(goal) {
+  const mins = parseDurationMinutes(goal.duration);
+  if (mins >= 20) {
+    const half = Math.max(10, Math.round(mins / 2));
+    return {
+      suggestedAlternative: `${half}-min ${simplifyActivity(goal.activity)}`,
+      altDuration: `${half} minutes`,
+      altType: "half_duration",
+      rationale: "Consistency matters more than intensity this week 🌿",
+    };
+  }
+  if (mins > 10) {
+    return {
+      suggestedAlternative: `10-min ${simplifyActivity(goal.activity)}`,
+      altDuration: "10 minutes",
+      altType: "half_duration",
+      rationale: "Even 10 minutes builds the habit 🌿",
+    };
+  }
+  return {
+    suggestedAlternative: goal.activity + " (tomorrow instead)",
+    altDuration: goal.duration,
+    altType: "tomorrow",
+    rationale: "Tomorrow works just as well — the important thing is doing it 🌿",
+  };
+}
+
+const PIVOT_ACCEPT_RE = /\b(yes|yep|yeah|sure|ok|okay|let's|lets|sounds good|that works|great)\b/i;
+const PIVOT_DECLINE_RE = /\b(no|nope|something else|different|rather|instead|maybe not)\b/i;
+
+function detectPivotAccept(text) {
+  if (PIVOT_ACCEPT_RE.test(text)) return true;
+  if (PIVOT_DECLINE_RE.test(text)) return false;
+  return null;
+}
+
+// --- TTM stage helpers (Plan 018) -------------------------------------------
+
+const TTM_ORDER = ["Unknown", "Contemplation", "Preparation", "Action", "Maintenance"];
+
+function shouldAdvanceTtm(current, proposed) {
+  return TTM_ORDER.indexOf(proposed) > TTM_ORDER.indexOf(current);
+}
+
+// --- Ablation arm assignment (Plan 019) --------------------------------------
+
+// Deterministic: same chatId always yields the same arm.
+// Stable across /reset (chatId never changes).
+function assignArm(chatId) {
+  const n = Math.abs(parseInt(String(chatId), 10));
+  return ["A", "B", "C"][n % 3];
+}
+
+// --- UI helpers -------------------------------------------------------------
 
 const START_MESSAGE =
   "Hi 🌿 I'm Stride, your weekly movement coach.\n\n" +
@@ -89,15 +191,109 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
   // scheduler treats engagement as engagement even if the model fails. (Plan 009)
   await touchUserMessage(chatId);
 
-  // Profile-edit intercept (plan 012).
+  // Backfill ablation arm for users onboarded before Plan 019.
+  // Reads profile once and reuses it throughout this function.
+  let profile = await readUserProfile(chatId);
+  if (!profile.ablationArm) {
+    const arm = assignArm(chatId);
+    await writeAblationArm(chatId, arm);
+    profile = await readUserProfile(chatId);
+  }
+  const arm = profile.ablationArm;
+
   const state = await readState(chatId);
-  if (state.pending_action) {
-    const updated = await applyPendingEdit(chatId, state.pending_action, userText);
-    await ctx.reply(formatProfile(updated), {
-      parse_mode: "Markdown",
-      reply_markup: PROFILE_MENU(),
-    });
-    return;
+
+  // pending_action dispatch — handles profile edits and multi-turn flows.
+  // Each case either returns early (no LLM call) or breaks (continues to LLM).
+  switch (state.pending_action) {
+    case "edit_name":
+    case "edit_location":
+    case "edit_interests": {
+      const updated = await applyPendingEdit(chatId, state.pending_action, userText);
+      await ctx.reply(formatProfile(updated), {
+        parse_mode: "Markdown",
+        reply_markup: PROFILE_MENU(),
+      });
+      return;
+    }
+
+    case "await_checkin": {
+      // Side-channel keyword detection — does not block the LLM response.
+      const completed = detectCompletion(userText);
+      if (completed !== null) {
+        const freshState = await readState(chatId);
+        const date = freshState.current_goal?.scheduled_date;
+        if (date) await updateLedgerCompletion(chatId, date, completed);
+        if (completed === false) {
+          // Transition to pivot flow — next turn will offer the smaller substitute.
+          await setPendingAction(chatId, "await_pivot_reason");
+          log("goal_skipped", { chatId, activity: freshState.current_goal?.activity, date, arm });
+        } else {
+          await clearPendingAction(chatId);
+          log("goal_completed", { chatId, activity: freshState.current_goal?.activity, date, arm });
+        }
+      }
+      // Fall through to LLM — Stride responds naturally.
+      break;
+    }
+
+    case "await_pivot_reason": {
+      // User has explained why they didn't complete. Send hardcoded pivot offer.
+      const freshState = await readState(chatId);
+      const goal = freshState.current_goal;
+      if (goal) {
+        const pivot = computePivot(goal);
+        await setPendingPivot(chatId, {
+          originalGoal: goal.activity,
+          originalDuration: goal.duration,
+          ...pivot,
+        });
+        await setPendingAction(chatId, "await_pivot_accept");
+        const pivotMsg =
+          `How about this instead: *${pivot.suggestedAlternative}* — same idea, easier to fit in.\n\n` +
+          `_Why: ${pivot.rationale}_`;
+        const kb = new InlineKeyboard()
+          .text("Yes, let's do that", "pivot_accept")
+          .row()
+          .text("Maybe something else", "pivot_decline");
+        await ctx.reply(pivotMsg, { parse_mode: "Markdown", reply_markup: kb });
+        log("pivot_offered", {
+          chatId,
+          original: goal.activity,
+          suggested: pivot.suggestedAlternative,
+          altType: pivot.altType,
+          arm,
+        });
+        return; // no LLM call
+      }
+      // No active goal — clear and fall through to LLM.
+      await clearPendingAction(chatId);
+      break;
+    }
+
+    case "await_pivot_accept": {
+      // Text reply to pivot offer (button taps handled by callbackQuery below).
+      const accepted = detectPivotAccept(userText);
+      if (accepted === true) {
+        await handlePivotAccepted(ctx, chatId, arm, state);
+        return;
+      } else if (accepted === false) {
+        await clearPendingAction(chatId);
+        await clearPendingPivot(chatId);
+        // Fall through to LLM — opens Stage 1 fresh.
+      }
+      // null = ambiguous, fall through to LLM.
+      break;
+    }
+
+    default:
+      break;
+  }
+
+  // In-conversation friction detection (no pending_action required).
+  // Sets pending_action but continues to LLM — SOUL.md handles the language.
+  if (!state.pending_action && FRICTION_RE.test(userText)) {
+    await setPendingAction(chatId, "await_pivot_reason");
   }
 
   // Crisis pre-filter — deterministic short-circuit. (Plan 003 / DT7)
@@ -158,11 +354,28 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
     return;
   }
 
-  const { card, onboard, buttons, cleaned } = extract(assistantText);
+  const { card, onboard, buttons, ttmStage, cleaned } = extract(assistantText);
 
-  if (onboard) {
-    await writeUserProfile(chatId, onboard);
+  // TTM stage update — forward-only, Arm B gets logged but not applied (Plan 018).
+  if (ttmStage) {
+    const freshProfile = await readUserProfile(chatId);
+    if (shouldAdvanceTtm(freshProfile.ttmStage, ttmStage)) {
+      await writeTtmStage(chatId, ttmStage);
+      log("ttm_stage_update", { chatId, from: freshProfile.ttmStage, to: ttmStage, arm });
+    }
   }
+
+  // Onboarding completion — merge onboard data with existing profile fields
+  // to avoid wiping TTM Stage / Ablation Arm. (Plan 018)
+  if (onboard) {
+    const freshProfile = await readUserProfile(chatId);
+    await writeUserProfile(chatId, { ...freshProfile, ...onboard });
+    // Assign ablation arm immediately at onboarding completion.
+    const newArm = assignArm(chatId);
+    await writeAblationArm(chatId, newArm);
+    log("onboarding_complete", { chatId, arm: newArm });
+  }
+
   await appendExchange(chatId, userText, assistantText);
 
   let buttonKeyboard = null;
@@ -192,14 +405,25 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
       const yyyy = scheduled.getFullYear();
       const mm = String(scheduled.getMonth() + 1).padStart(2, "0");
       const dd = String(scheduled.getDate()).padStart(2, "0");
+      const scheduledDate = `${yyyy}-${mm}-${dd}`;
       await setCurrentGoal(chatId, {
         activity: card.activity,
+        duration: card.duration,
         day: card.day,
         time: card.time,
         scheduled_iso: scheduled.toISOString(),
-        scheduled_date: `${yyyy}-${mm}-${dd}`,
+        scheduled_date: scheduledDate,
         card_sent_at: new Date().toISOString(),
       });
+      await appendLedgerEntry(chatId, {
+        date: scheduledDate,
+        activity: card.activity,
+        duration: card.duration,
+        completed: null,
+        pivoted: false,
+        arm,
+      });
+      log("goal_set", { chatId, activity: card.activity, duration: card.duration, day: card.day, time: card.time, arm });
     } else {
       console.warn(
         `Could not resolve scheduled time from card.day="${card.day}" card.time="${card.time}" — reminders skipped for this goal.`,
@@ -220,6 +444,45 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
       });
     }
   }
+}
+
+// Shared handler for pivot acceptance (used by both text reply and button tap).
+async function handlePivotAccepted(ctx, chatId, arm, state) {
+  const freshState = await readState(chatId);
+  const pivot = freshState.pending_pivot;
+  if (!pivot) {
+    await clearPendingAction(chatId);
+    return;
+  }
+
+  // Mark original goal as not completed, add new pivot entry to ledger.
+  const originalDate = freshState.current_goal?.scheduled_date;
+  if (originalDate) {
+    await updateLedgerCompletion(chatId, originalDate, false);
+  }
+  const today = new Date();
+  const yyyy = today.getFullYear();
+  const mm = String(today.getMonth() + 1).padStart(2, "0");
+  const dd = String(today.getDate()).padStart(2, "0");
+  await appendLedgerEntry(chatId, {
+    date: `${yyyy}-${mm}-${dd}`,
+    activity: pivot.suggestedAlternative,
+    duration: pivot.altDuration,
+    completed: null,
+    pivoted: true,
+    arm,
+  });
+
+  await clearPendingAction(chatId);
+  await clearPendingPivot(chatId);
+  log("pivot_accepted", { chatId, suggested: pivot.suggestedAlternative, arm });
+
+  // Let the LLM continue to Stage 2 for the substitute.
+  // We inject the pivot context via a synthetic user message.
+  await ctx.reply(
+    `Great 🌿 Let's plan *${pivot.suggestedAlternative}* instead.\n\nWhich day works best for you this week?`,
+    { parse_mode: "Markdown" },
+  );
 }
 
 // Wire all command, callback, and message handlers onto a freshly-created Bot.
@@ -293,6 +556,28 @@ export function registerHandlers(bot, llm, model, allowList) {
     await clearPendingAction(ctx.chat.id);
     await ctx.editMessageText("All saved 🌿");
     await ctx.answerCallbackQuery();
+  });
+
+  // Pivot accept/decline button taps. (Plan 017)
+  bot.callbackQuery("pivot_accept", async (ctx) => {
+    const chatId = ctx.chat.id;
+    const profile = await readUserProfile(chatId);
+    const arm = profile.ablationArm || assignArm(chatId);
+    const state = await readState(chatId);
+    await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+    await ctx.answerCallbackQuery();
+    await handlePivotAccepted(ctx, chatId, arm, state);
+  });
+
+  bot.callbackQuery("pivot_decline", async (ctx) => {
+    const chatId = ctx.chat.id;
+    await clearPendingAction(chatId);
+    await clearPendingPivot(chatId);
+    await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+    await ctx.answerCallbackQuery();
+    await ctx.reply("No worries 🌿 Let's find something that fits better.");
+    // Trigger a fresh Stage 1 by treating this as a new message.
+    await processUserText(ctx, chatId, "Let's try something else", llm, model);
   });
 
   bot.on("message:text", async (ctx) => {

@@ -8,10 +8,13 @@ const ONBOARD_RE = /ONBOARD_COMPLETE:\s*(\{[\s\S]*?\})/;
 // readable; longer labels get truncated with an ellipsis.
 const BTN_RE = /^[ \t]*\[BTN:\s*([^\]]+)\][ \t]*$/gm;
 const BUTTON_LABEL_MAX = 50;
+// `[TTM: Stage]` markers (plan 018) — stripped from visible reply, written to USER.md.
+const TTM_RE = /^\[TTM:\s*(Contemplation|Preparation|Action|Maintenance)\s*\]\s*$/m;
 
 export function extract(text) {
   const cardMatch = text.match(JSON_BLOCK_RE);
   const onboardMatch = text.match(ONBOARD_RE);
+  const ttmMatch = text.match(TTM_RE);
 
   let card = null;
   if (cardMatch) {
@@ -23,6 +26,8 @@ export function extract(text) {
     try { onboard = JSON.parse(onboardMatch[1]); } catch { /* skip */ }
   }
 
+  const ttmStage = ttmMatch ? ttmMatch[1] : null;
+
   const buttons = [];
   for (const m of text.matchAll(BTN_RE)) {
     let label = m[1].trim();
@@ -32,15 +37,16 @@ export function extract(text) {
     if (label) buttons.push(label);
   }
 
-  // Strip all three from the visible reply.
+  // Strip all markers from the visible reply.
   const cleaned = text
     .replace(JSON_BLOCK_RE, "")
     .replace(ONBOARD_RE, "")
+    .replace(TTM_RE, "")
     .replace(BTN_RE, "")
-    .replace(/\n{3,}/g, "\n\n") // collapse blank lines left by stripped buttons
+    .replace(/\n{3,}/g, "\n\n") // collapse blank lines left by stripped markers
     .trim();
 
-  return { card, onboard, buttons, cleaned };
+  return { card, onboard, buttons, ttmStage, cleaned };
 }
 
 export function formatCard(card) {
