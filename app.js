@@ -26,10 +26,12 @@ import {
   clearPendingPivot,
   appendLedgerEntry,
   updateLedgerCompletion,
+  getLedgerEntries,
 } from "./chatStore.js";
 import { buildSystemPrompt } from "./prompts.js";
 import { extract, formatCard, buildIcs, nextOccurrence } from "./weekCard.js";
 import { triggers as crisisTriggers, CRISIS_RESPONSE } from "./crisisFilter.js";
+import { buildReport } from "./report.js";
 
 // Structured event logger — matches scheduler.js pattern for Cloudflare Logs.
 function log(event, data = {}) {
@@ -517,6 +519,38 @@ export function registerHandlers(bot, llm, model, allowList) {
       parse_mode: "Markdown",
       reply_markup: PROFILE_MENU(),
     });
+  });
+
+  bot.command("report", async (ctx) => {
+    const chatId = ctx.chat.id;
+    await ensureChat(chatId);
+    const [profile, entries] = await Promise.all([
+      readUserProfile(chatId),
+      getLedgerEntries(chatId, 28),
+    ]);
+
+    if (entries.length === 0) {
+      await ctx.reply(
+        "No activity history yet 🌿 Complete your first weekly check-in to generate a report.",
+      );
+      return;
+    }
+
+    await ctx.replyWithChatAction("upload_document");
+    try {
+      const pdfBytes = await buildReport(profile, entries);
+      const now = new Date();
+      const yyyy = now.getFullYear();
+      const mm = String(now.getMonth() + 1).padStart(2, "0");
+      const filename = `stride-report-${yyyy}-${mm}.pdf`;
+      await ctx.replyWithDocument(new InputFile(pdfBytes, filename), {
+        caption: "Your Behavioral Activity Report 🌿 Share this at your next Healthier SG check-in.",
+      });
+      log("report_generated", { chatId, entries: entries.length, arm: profile.ablationArm });
+    } catch (err) {
+      console.error("Report generation error:", err);
+      await ctx.reply("Sorry, I couldn't generate the report just now. Try again in a moment.");
+    }
   });
 
   bot.command("interests", async (ctx) => {

@@ -241,6 +241,20 @@ export async function updateLedgerCompletion(chatId, date, completed) {
   await s.write(ledgerKey(chatId), JSON.stringify(entries, null, 2));
 }
 
+// Return raw ledger entries within the last N days (most recent first).
+export async function getLedgerEntries(chatId, lastNDays = 28) {
+  const s = storage();
+  const raw = await s.read(ledgerKey(chatId));
+  if (!raw) return [];
+  try {
+    const entries = JSON.parse(raw);
+    const cutoff = new Date(Date.now() - lastNDays * 24 * 60 * 60 * 1000);
+    return entries
+      .filter((e) => new Date(e.date) >= cutoff)
+      .reverse(); // most recent first
+  } catch { return []; }
+}
+
 // Compute a 4-week summary for system prompt injection.
 // Returns { completionRate, streak, lastActivity, gapDays } or null if no entries.
 export async function getLedgerSummary(chatId, lastNDays = 28) {
