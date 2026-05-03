@@ -17,6 +17,7 @@ const NUDGE_HOUR_END = 12;                  // < 12:00 local
 
 import { InputFile } from "grammy";
 import { buildReport } from "./report.js";
+import { scrapeRaces } from "./scrapeRunning.js";
 import {
   listChats,
   readState,
@@ -26,7 +27,31 @@ import {
   markAutoReportSent,
   setPendingAction,
   getLedgerEntries,
+  readRunningCache,
+  writeRunningCache,
 } from "./chatStore.js";
+
+// Refresh the running.sg event cache once a week (Sundays).
+// Stale tolerance: if the last scrape was < 7 days ago, skip.
+// Errors leave the existing cache intact — stale beats empty.
+const SCRAPE_DAY = 0;          // Sunday
+const SCRAPE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+async function maybeScrapeRunningEvents(now) {
+  if (now.getDay() !== SCRAPE_DAY) return;
+  try {
+    const cached = await readRunningCache();
+    if (cached?.scrapedAt) {
+      const age = now.getTime() - new Date(cached.scrapedAt).getTime();
+      if (age < SCRAPE_MAX_AGE_MS) return; // fresh enough
+    }
+    const events = await scrapeRaces();
+    await writeRunningCache(events);
+    log("scrape_running_ok", { count: events.length });
+  } catch (err) {
+    log("scrape_running_warn", { error: err?.message ?? String(err) });
+  }
+}
 
 // Months (0-indexed) on whose 1st the quarterly report fires.
 const QUARTERLY_MONTHS = new Set([0, 3, 6, 9]); // Jan, Apr, Jul, Oct
@@ -65,6 +90,7 @@ export function startScheduler(bot) {
 
 export async function tick(bot) {
   const now = new Date();
+  await maybeScrapeRunningEvents(now);
   const chatIds = await listChats();
   log("tick", { chatCount: chatIds.length });
   for (const chatId of chatIds) {

@@ -714,3 +714,21 @@ The seven improvements and their evidence base:
 7. **Precontemplation TTM stage** — MI approach (one exploratory question, no options) before presenting activity menu. Miller & Rollnick.
 
 **Outcome:** `SOUL.md` updated with new adaptive opening rules, Stage 0, Stage 2 coping plan sub-step, Stage 3 benefit personalization, completion language section, Precontemplation stage signals + MI rule. `prompts.js` `TTM_LANGUAGE` extended with Precontemplation block. Plan 024.
+
+---
+
+### DT23: running.sg weekly scrape + curated SG clubs for event suggestions (Plan 027)
+
+**Context:** Plan 026 event scout fires a live Perplexity search after every Week Card. For running and walking activities this is wasteful — Singapore race calendars are published months in advance, and running/walking club schedules are essentially static week to week.
+
+**Decision:** Two-source cache approach:
+1. **running.sg race scraper** — fetches `https://running.sg/races-in-singapore/` weekly (Sundays). Parses JSON-LD structured data (primary) or HTML regex (fallback). Stored in `_cache/running-events.json` via the shared storage backend (KV in Workers, filesystem locally).
+2. **Curated clubs list** — static `clubs.js` module with 8 well-known Singapore running and walking clubs (Straits Runners, Run Society, Night Owls, Singapore Hash, Walk Singapore, Nature Society walks, etc.). No scraping needed; club schedules are months-stable.
+
+**Routing in eventScout.js:** activity keyword detection (`run`, `jog`, `walk`, `5k`, `10k`, `race`, `hike`, `trek`) → cache lookup. All other activities → Perplexity live search (unchanged from Plan 026).
+
+**Why scrape over live search for running:** Race data is richer in the calendar (actual names, venues, dates) than a generic LLM search. Club suggestion is static — no search needed. Both paths are faster and cheaper than a live LLM call per Week Card.
+
+**Stale tolerance:** Scrape failures leave the existing cache in place. Stale events (past their date) are filtered out at read time. Cache age ≥ 7 days triggers re-scrape on next Sunday tick.
+
+**Outcome:** `scrapeRunning.js`, `clubs.js` added. `chatStore.js` extended with `readRunningCache`/`writeRunningCache`. `scheduler.js` extended with `maybeScrapeRunningEvents`. `eventScout.js` updated to route running/walking activities to cache. Plan 027.

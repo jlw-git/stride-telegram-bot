@@ -420,3 +420,21 @@ export async function clearPendingPivot(chatId) {
 export async function listChats() {
   return storage().listChats();
 }
+
+// --- Global running events cache (Plan 027) ----------------------------------
+// Keyed under "_cache/" so it's clearly distinct from per-chat data.
+
+const RUNNING_CACHE_KEY = "_cache/running-events.json";
+
+// Returns { scrapedAt: ISO string, events: Array } or null if no cache exists.
+export async function readRunningCache() {
+  const raw = await storage().read(RUNNING_CACHE_KEY);
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+// Writes { scrapedAt, events } to the cache.
+export async function writeRunningCache(events) {
+  const payload = { scrapedAt: new Date().toISOString(), events };
+  await storage().write(RUNNING_CACHE_KEY, JSON.stringify(payload, null, 2));
+}
