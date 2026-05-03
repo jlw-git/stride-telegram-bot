@@ -255,7 +255,7 @@ async function applyPendingEdit(chatId, action, text) {
 
 // Core message-processing pipeline. Called by both bot.on("message:text")
 // (typed input) and the pick:* callback handler (button taps). (Plan 013)
-export async function processUserText(ctx, chatId, userText, llm, model) {
+export async function processUserText(ctx, chatId, userText, llm, model, scoutModel) {
   await ensureChat(chatId);
   await rolloverIfNewDay(chatId);
   // Update last-active stamp BEFORE the LLM call so the weekly-nudge
@@ -813,11 +813,11 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel) {
     await ctx.answerCallbackQuery();
     await ctx.reply("No worries 🌿 Let's find something that fits better.");
     // Trigger a fresh Stage 1 by treating this as a new message.
-    await processUserText(ctx, chatId, "Let's try something else", llm, model);
+    await processUserText(ctx, chatId, "Let's try something else", llm, model, scoutModel);
   });
 
   bot.on("message:text", async (ctx) => {
-    await processUserText(ctx, ctx.chat.id, ctx.message.text, llm, model);
+    await processUserText(ctx, ctx.chat.id, ctx.message.text, llm, model, scoutModel);
   });
 
   // Inline-keyboard quick-reply taps. (Plan 013 / DT16)
@@ -833,7 +833,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel) {
     await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
     await ctx.answerCallbackQuery();
     await ctx.reply(`✓ ${choice}`);
-    await processUserText(ctx, chatId, choice, llm, model);
+    await processUserText(ctx, chatId, choice, llm, model, scoutModel);
   });
 
   bot.catch((err) => console.error("Bot error:", err));
