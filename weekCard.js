@@ -61,16 +61,21 @@ export function extract(text) {
 }
 
 export function formatCard(card) {
-  return [
+  // Duration is optional — the LLM sometimes bakes it into `activity`
+  // (e.g. "Evening run – 20 min") and omits the dedicated field.
+  const lines = [
     `🌿 *Your week ahead*`,
     ``,
     `*Activity:* ${card.activity}`,
-    `*Duration:* ${card.duration}`,
+  ];
+  if (card.duration) lines.push(`*Duration:* ${card.duration}`);
+  lines.push(
     `*When:* ${card.day}, ${card.time}`,
     `*Where:* ${card.location}`,
     ``,
     `_${card.benefit}_`,
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 // Build an .ics file as a UTF-8 Buffer. Day/time parsing is best-effort:

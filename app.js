@@ -192,18 +192,21 @@ const AUTOREPORT_MENU = () =>
 // ICS caption that combines the Week Card details with the "All set" CTA,
 // so the single document message carries everything the user needs.
 function cardCaption(card) {
-  return [
+  const lines = [
     "🌿 *Your week ahead*",
     "",
     `*Activity:* ${card.activity}`,
-    `*Duration:* ${card.duration}`,
+  ];
+  if (card.duration) lines.push(`*Duration:* ${card.duration}`);
+  lines.push(
     `*When:* ${card.day}, ${card.time}`,
     `*Where:* ${card.location}`,
     "",
     `_${card.benefit}_`,
     "",
     "All set 🌿 Tap to save to your calendar — it comes with a 30-min reminder. Message me after your activity, or when you're ready for next week.",
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 const START_MESSAGE =
