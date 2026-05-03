@@ -115,3 +115,37 @@ const SAFETY_COPY = {
 export function safetyResponse(category) {
   return SAFETY_COPY[category] ?? null;
 }
+
+// --- Check-in completion classifier (Plan 025) --------------------------------
+// Secondary LLM pass for ambiguous post-activity check-in replies.
+// Fires only when the regex fast-path (detectCompletion in app.js) returns null.
+// Fails open: any error or genuine ambiguity returns null so the LLM responds
+// naturally and the ledger entry stays unresolved rather than being mis-logged.
+
+const CHECKIN_SYSTEM = `You are classifying a reply to a wellness check-in message.
+The user was asked whether they completed a physical activity today.
+Respond with ONLY valid JSON — no explanation, no surrounding text:
+{"completed": true}   — user did the activity (fully or partially both count as yes)
+{"completed": false}  — user did not do the activity
+{"completed": null}   — genuinely unclear, cannot determine from message alone`;
+
+export async function classifyCheckin(text, llm, model) {
+  try {
+    const completion = await llm.chat.completions.create({
+      model,
+      max_tokens: 20,
+      messages: [
+        { role: "system", content: CHECKIN_SYSTEM },
+        { role: "user", content: text.slice(0, 300) },
+      ],
+    });
+    const raw = completion.choices[0]?.message?.content?.trim() ?? "";
+    const m = raw.match(/\{[\s\S]*?\}/);
+    if (!m) return null;
+    const json = JSON.parse(m[0]);
+    if (typeof json.completed === "boolean") return json.completed;
+    return null; // {"completed": null} or unexpected shape
+  } catch {
+    return null; // fail open — never block or mis-log on classifier error
+  }
+}

@@ -32,8 +32,9 @@ import {
 import { buildSystemPrompt } from "./prompts.js";
 import { extract, formatCard, buildIcs, nextOccurrence } from "./weekCard.js";
 import { triggers as crisisTriggers, CRISIS_RESPONSE } from "./crisisFilter.js";
-import { classify, safetyResponse } from "./safetyClassifier.js";
+import { classify, safetyResponse, classifyCheckin } from "./safetyClassifier.js";
 import { buildReport } from "./report.js";
+import { findEvents } from "./eventScout.js";
 
 // Structured event logger — matches scheduler.js pattern for Cloudflare Logs.
 function log(event, data = {}) {
@@ -285,8 +286,12 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
     }
 
     case "await_checkin": {
-      // Side-channel keyword detection — does not block the LLM response.
-      const completed = detectCompletion(userText);
+      // Side-channel detection — does not block the LLM response.
+      // Step 1: fast regex path. Step 2: LLM classifier if ambiguous (Plan 025).
+      let completed = detectCompletion(userText);
+      if (completed === null) {
+        completed = await classifyCheckin(userText, llm, model);
+      }
       if (completed !== null) {
         const freshState = await readState(chatId);
         const date = freshState.current_goal?.scheduled_date;
@@ -587,6 +592,17 @@ export async function processUserText(ctx, chatId, userText, llm, model) {
         { parse_mode: "Markdown" },
       );
     }
+
+    // HPB/OnePA event suggestion (Plan 026) — fires after Week Card delivery.
+    // Uses a web-search-capable scout model; silently skipped if unavailable.
+    const eventSuggestion = await findEvents(card.activity, card.location, llm, scoutModel);
+    if (eventSuggestion) {
+      await ctx.reply(
+        `There's also a group option nearby if you'd like company 🌿\n\n${eventSuggestion}`,
+        { parse_mode: "Markdown" },
+      );
+      log("event_suggestion_sent", { chatId, activity: card.activity, location: card.location });
+    }
   }
 }
 
@@ -632,7 +648,7 @@ async function handlePivotAccepted(ctx, chatId, arm, state) {
 // Wire all command, callback, and message handlers onto a freshly-created Bot.
 // llm + model are passed in so both local and Workers entrypoints can pick
 // their own (different env-var sources, different secret stores).
-export function registerHandlers(bot, llm, model, allowList) {
+export function registerHandlers(bot, llm, model, allowList, scoutModel) {
   bot.use(async (ctx, next) => {
     if (!allowList) return next();
     const id = String(ctx.from?.id ?? "");

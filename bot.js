@@ -14,12 +14,16 @@ const {
   OPENROUTER_API_KEY,
   OPENROUTER_MODEL,
   ALLOWED_USER_IDS,
+  EVENT_SCOUT_MODEL,
 } = process.env;
 
 if (!TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN missing in .env");
 if (!OPENROUTER_API_KEY) throw new Error("OPENROUTER_API_KEY missing in .env");
 
 const MODEL = OPENROUTER_MODEL || "nvidia/nemotron-3-nano-30b-a3b:free";
+// HPB/OnePA event scout model (Plan 026). Uses a web-search-capable model via
+// OpenRouter. Set EVENT_SCOUT_MODEL=off to disable the feature.
+const SCOUT_MODEL = EVENT_SCOUT_MODEL ?? "perplexity/llama-3.1-sonar-large-128k-online";
 
 const allowList = ALLOWED_USER_IDS
   ? new Set(ALLOWED_USER_IDS.split(",").map((s) => s.trim()).filter(Boolean))
@@ -37,7 +41,7 @@ const llm = new OpenAI({
 });
 
 const bot = new Bot(TELEGRAM_BOT_TOKEN);
-registerHandlers(bot, llm, MODEL, allowList);
+registerHandlers(bot, llm, MODEL, allowList, SCOUT_MODEL);
 
 bot.start();
 console.log(`Stride bot running on model ${MODEL}. Press Ctrl+C to stop.`);

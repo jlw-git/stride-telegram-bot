@@ -25,10 +25,13 @@ let _bot = null;
 let _llm = null;
 let _model = null;
 let _allowList = null;
+let _scoutModel = null;
 
 function getBot(env) {
   if (_bot) return _bot;
   _model = env.OPENROUTER_MODEL || "nvidia/nemotron-3-nano-30b-a3b:free";
+  // HPB/OnePA event scout model (Plan 026). Set EVENT_SCOUT_MODEL=off to disable.
+  _scoutModel = env.EVENT_SCOUT_MODEL ?? "perplexity/llama-3.1-sonar-large-128k-online";
   _allowList = env.ALLOWED_USER_IDS
     ? new Set(
         env.ALLOWED_USER_IDS.split(",").map((s) => s.trim()).filter(Boolean),
@@ -46,7 +49,7 @@ function getBot(env) {
   _bot = new Bot(env.TELEGRAM_BOT_TOKEN, {
     botInfo: env.BOT_INFO ? JSON.parse(env.BOT_INFO) : undefined,
   });
-  registerHandlers(_bot, _llm, _model, _allowList);
+  registerHandlers(_bot, _llm, _model, _allowList, _scoutModel);
   return _bot;
 }
 

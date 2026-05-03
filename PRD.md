@@ -377,13 +377,13 @@ The bot runs an in-process scheduler that ticks every 15 minutes (and once on bo
 - **Safety Layer 2 LLM classifier** — 7-category taxonomy, 4 escalation levels (L0–L3), fail-open design; wired before LLM call in `processUserText` (plan 023)
 - **Stage 2 location collection** — ask location after day + time; inject into Week Card JSON and `.ics` event; home-based activities default to "Home" (plan 023/024)
 - **Behavioral design improvements** — reward memory capture, capacity calibration (Stage 0), coping planning (implementation intentions), personalized benefit vivification, identity-reinforcing completion language, barrier anticipation, Precontemplation TTM stage (plan 024)
+- **Auto-detect completion from ambiguous check-in replies** — LLM classifier (`classifyCheckin`) fires when regex returns null; same fail-open pattern as safety classifier; writes completion to ledger and transitions pivot state (plan 025)
+- **HPB/OnePA event suggestion** — after Week Card delivery, a web-search-capable scout model (`perplexity/llama-3.1-sonar-large-128k-online` via OpenRouter) searches for relevant group events in Singapore; validated result sent as follow-up; controlled by `EVENT_SCOUT_MODEL` env var (plan 026)
 
 ### Planned
 
 | Item | Status |
 | :--- | :--- |
-| Auto-detect completion from post-activity check-in (structured log write) | `[planned]` |
-| HPB/OnePA event suggestion via tool-use (web search) | `[planned]` |
 | Safety Layer 2 clinician taxonomy review (required before external pilot) | `[planned — blocking external pilot]` |
 | Ablation readout — statistical comparison of Arm A vs Arm B retention | `[planned]` |
 
