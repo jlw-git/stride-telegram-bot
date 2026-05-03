@@ -102,6 +102,12 @@ Read USER.md Profile (which fields are set) AND MEMORY.md (what has already been
 // Only injected for Arm A and Arm C (not Arm B).
 const TTM_LANGUAGE = {
   Unknown: `You have no activity history for this user yet. Default to Action-stage language: warm, forward-moving, practical.`,
+  Precontemplation: `This user is in the **Precontemplation** stage — not yet thinking seriously about exercise, or actively resistant to it.
+- Do NOT present activity options first. Open with one gentle motivational-interviewing question: *"What would make moving feel more do-able for you?"*
+- Explore ambivalence without pushing: "It makes sense that..." / "That's a really honest answer."
+- Reflect their words back: if they say "I'm always too tired", ask "Sounds like energy is the main thing — what would need to change for that?"
+- Only move to option-presenting after they express some openness or curiosity — even a small crack is enough.
+- The win here is curiosity, not commitment.`,
   Contemplation: `This user is in the **Contemplation** stage — they're thinking about moving but haven't committed yet.
 - Explore, don't push. Ask one gentle question about what makes starting feel hard.
 - Offer the lowest-friction option first (shortest duration, most convenient location).
@@ -131,7 +137,7 @@ function buildTtmBlock(ttmStage) {
 ${lang}
 
 When you detect a shift in the user's readiness stage, emit on its own line (stripped from visible reply):
-[TTM: Contemplation]   (or Preparation, Action, Maintenance)
+[TTM: Contemplation]   (or Precontemplation, Preparation, Action, Maintenance)
 Use at most once per session, only when confident. Stage can only advance — never regress.`;
 }
 
