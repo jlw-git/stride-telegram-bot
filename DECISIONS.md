@@ -626,3 +626,91 @@ A second related gap: when a user replies in unexpected ways (asks a question, v
 **Framework:** Single source of truth, located where development is happening. The PRD should be the easiest file to update for whoever is doing the work, not the hardest.
 
 **Outcome:** This file + PRD.md. Banner added to `../stride-prototype/PRD.md` and `../stride-prototype/DECISIONS.md`. AGENTS.md, SOUL.md, README.md pointers flipped. Memory `feedback_prd_updates.md` updated.
+
+---
+
+### DT18: Activity ledger + adaptive tone (Plans 016, D11 port)
+
+**Context:** D11 specified adaptive tone rules (streak / skip / gap states) but deferred them pending an activity history store. Plan 016 shipped the activity ledger and the adaptive opening.
+
+**Options Considered:**
+
+1. Per-chat `ledger.json` (machine-readable, easy to aggregate).
+2. Ledger entries appended to `MEMORY.md` (no new file, searchable in context).
+3. Per-chat `ledger.json` with a computed summary injected into the system prompt.
+
+**Decision:** Option 3. The ledger stores raw entries (`{goal, completed, date}`). A computed summary (completion rate, streak, last activity, gap days) is injected as an "Activity History" block in the system prompt on every turn — giving the model structured signal without exposing raw JSON to the LLM. Summary is omitted when no entries exist.
+
+**Outcome:** `chatStore.appendLedgerEntry`, `getLedgerSummary`. `prompts.js` `formatLedgerSummary` injected between SOUL.md and MEMORY.md. Adaptive opening rules added to `SOUL.md`. Plan 016.
+
+---
+
+### DT19: Negotiated pivot (Plan 017)
+
+**Context:** The Negotiated Pivot spec (§4) was always "planned" — now shipped. Core challenge: detect friction signals mid-conversation and propose a substitute without breaking the normal flow.
+
+**Options Considered:**
+
+1. LLM-only detection — let the model detect friction signals and pivot inline.
+2. Regex pre-filter + LLM pivot proposal — deterministic detection, LLM generates the pivot.
+3. Post-activity check-in state machine — pivot only triggers from the post-activity reply.
+
+**Decision:** Hybrid of (1) and (3). The LLM detects in-conversation friction signals (hedging, "too tired", "busy") and proposes a pivot inline per SOUL.md pivot rules. A separate `pending_pivot` state machine handles the post-activity-check-in path. `app.js` tracks `pending_pivot` in `state.json`; on acceptance, the pivot becomes the active goal.
+
+**Outcome:** `pending_pivot` field in `EMPTY_STATE`. `chatStore.setPendingPivot`, `clearPendingPivot`. SOUL.md "Negotiated Pivot" section specifying rules and pivot hierarchy (half-duration → home version → move to tomorrow). Plan 017.
+
+---
+
+### DT20: TTM coaching guidance + ablation arms (Plans 018-019)
+
+**Context:** TTM stage is detected from conversation signals. The question: does every user get stage-appropriate language, or do we run an ablation arm to measure the behavioral lift?
+
+**Options Considered:**
+
+1. All users get TTM-adaptive coaching (no ablation).
+2. Arm A = TTM-adaptive, Arm B = static (Action-stage language for everyone), Arm C = reactive only (no proactive nudges).
+3. Keep TTM detection but suppress the language block for a fixed percentage of users.
+
+**Decision:** Option 2. Three arms assigned at first message, stored in `state.json` as `ablationArm`. Arm B gets the same TTM marker detection and logging (for counterfactual analysis) but the `buildTtmBlock` injection is suppressed in the system prompt. Arm C suppresses the scheduler's proactive nudges. The arm is surfaced in analytics logs but never shown to the user.
+
+**Stage language:** Five blocks in `prompts.js` `TTM_LANGUAGE` (Precontemplation, Contemplation, Preparation, Action, Maintenance). Injected between SOUL.md and USER.md for Arm A and C. Arm B gets a brief "default to Action-stage language" block only.
+
+**Outcome:** `ablationArm` and `ttmStage` in state.json. `prompts.js` `buildTtmBlock`. SOUL.md "TTM Stage Detection" section. `[TTM: <stage>]` marker parsing in `weekCard.extract()`. Plans 018-019.
+
+---
+
+### DT21: Safety Layer 2 LLM classifier + 7-category taxonomy (Plan 023)
+
+**Context:** The crisis regex (D40/DT7) catches acute signals. Layer 2 is needed for signals the regex misses: passive ideation, eating disorder language, safeguarding.
+
+**Options Considered:**
+
+1. Keyword list expansion (still deterministic, misses nuance).
+2. Dedicated safety model (e.g. Llama Guard). More accurate but adds a dependency.
+3. Secondary call to the same LLM with a classification prompt. Reuses existing infra; weaker accuracy but no new dependency.
+
+**Decision:** Option 3, with fail-open design. The classifier runs a short prompt (`max_tokens: 24`) after Layer 1 passes and before the main LLM call. It returns `{"category": N, "level": "LX"}`. Any classifier error returns L0 (safe) — a model outage never blocks users. The 7-category / 4-level taxonomy is documented in PRD §5.7.
+
+**Known limitation acknowledged:** the free-tier model is not reliable enough for safety-critical classification. This is a hard prerequisite for external pilot: upgrade to a paid model and complete clinician taxonomy review.
+
+**Outcome:** `safetyClassifier.js` with fast-path regex (skips LLM for short safe messages), `classify()`, and `safetyResponse()`. Wired into `processUserText` after Layer 1, before `replyWithChatAction`. Plan 023.
+
+---
+
+### DT22: Behavioral design improvements — 7 evidence-based additions (Plan 024)
+
+**Context:** A formal behavioral design review using the 3B framework and Stages of Change identified seven gaps in the conversation flow where behavioral science evidence was not being applied.
+
+**Decision:** Implement all seven as prompt-only changes in `SOUL.md` and `prompts.js`. No code changes required, zero runtime risk.
+
+The seven improvements and their evidence base:
+
+1. **Reward memory capture** — *"How did it feel?"* before next goal. Habit loop (Duhigg). Closes cue-routine-reward cycle.
+2. **Barrier anticipation** — vary activity type after 2+ consecutive non-completions of same type. Revealed preference.
+3. **Capacity calibration (Stage 0)** — one question before options right-sizes offering to stated weekly load. Bandura self-efficacy.
+4. **Coping planning** — if-then question after location confirmed. Gollwitzer (1999) implementation intentions.
+5. **Personalized benefit vivification** — pull stated motivation from USER.md/MEMORY.md into Week Card benefit field. Rogers Protection Motivation Theory.
+6. **Identity-reinforcing completion language** — "who you're becoming" not "what you did". James Clear, Atomic Habits.
+7. **Precontemplation TTM stage** — MI approach (one exploratory question, no options) before presenting activity menu. Miller & Rollnick.
+
+**Outcome:** `SOUL.md` updated with new adaptive opening rules, Stage 0, Stage 2 coping plan sub-step, Stage 3 benefit personalization, completion language section, Precontemplation stage signals + MI rule. `prompts.js` `TTM_LANGUAGE` extended with Precontemplation block. Plan 024.

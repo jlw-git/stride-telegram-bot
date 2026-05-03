@@ -98,9 +98,13 @@ Analytics instrumentation is deferred (see §6 Roadmap). Metrics measured manual
 | Crisis-aware | If a user expresses distress or self-harm, respond with empathy + Singapore crisis resources. Stop coaching. Defense in depth via deterministic regex pre-filter (D40). |
 | Private things stay private | Don't repeat personal info the user shared unless it's relevant to the current turn. |
 | Honesty over confidence | If unsure, say so. Don't invent events, studies, or times. |
-| TTM-aware language | Coaching language adapts to the user's readiness stage. Contemplation → lower-commitment options + motivational framing. Action → specific scheduling + accountability framing. Maintenance → streak-preserving + variety framing. Never label the stage to the user. |
+| TTM-aware language | Coaching language adapts to the user's readiness stage. **Precontemplation** → motivational interviewing, one open question before any options, the win is curiosity not commitment. **Contemplation** → lower-commitment options + exploratory framing. **Preparation** → build on recent efforts, concrete scheduling. **Action** → identity affirmation + slightly more ambitious options. **Maintenance** → variety, new challenge, long-term sustainability. Never label the stage to the user. |
 | Rationale chip | When delivering a goal adjustment or negotiated pivot, include one short rationale sentence. Format: *"Why: [reason]."* Example: *"Why: consistency matters more than intensity this week."* Builds explainability and user autonomy. |
 | Negotiated pivot, not silence | When friction is detected (user signals non-completion or barrier), propose one smaller achievable alternative that preserves the behavioral streak. Do not default to silence or "try again next week." See §4 for the pivot flow. |
+| Reward memory capture | When a user returns after a recent completion (≤ 7 days), open with a reward memory question — *"How did it feel?"* — before presenting new options. Closes the habit loop; connects the experiential outcome to next-cycle motivation. |
+| Capacity calibration | Before presenting activity options, ask one brief question: *"How's your week looking — packed, or a bit more room?"* Right-size options to stated capacity: packed → shortest/home options; more room → moderate/novel. Skip during onboarding and when the user's message already signals capacity (e.g. "crazy week"). |
+| Coping planning | After day, time, and location are confirmed, ask *"What might get in the way of [activity] on [day]?"* Respond with a brief if-then: *"If [barrier], then [coping move]."* One exchange only. Evidence base: Gollwitzer (1999) implementation intentions. |
+| Identity-reinforcing completion language | When acknowledging activity completion, lead with identity (*"Someone who shows up for themselves — that's you 🌿"*) not action praise (*"Great job!"*). Connect to the user's stated motivation when available. |
 
 ---
 
@@ -123,11 +127,11 @@ Each user is identified by their Telegram chat ID. Profile data:
 
 Stride collapses the original 5-stage design into 3 stages (D13) — Confirm + Benefits + Week Card fire in a single response so the conversation never dead-ends waiting for a user reply that won't come.
 
-### Friction Detection *(planned)*
+### Friction Detection
 
 Between the post-activity check-in and the next weekly session, Stride monitors natural-language signals for non-completion. Current trigger: user's reply to the post-activity check-in contains hedging or non-completion language (e.g. "didn't get to it", "was too tired", "maybe next time"). Future: step-count signals via Healthy 365 integration (deferred). When triggered: enter the Negotiated Pivot flow below.
 
-### Negotiated Pivot *(planned)*
+### Negotiated Pivot
 
 When a friction signal is detected, Stride proposes one smaller achievable substitute before offering the normal weekly menu. Rules:
 
@@ -139,28 +143,35 @@ When a friction signal is detected, Stride proposes one smaller achievable subst
 - If the user declines with no counter → resume Stage 1 (full activity menu).
 - The pivot never names the original goal that was missed. It opens forward.
 
+### Stage 0: Capacity Check
+
+- **Purpose:** Right-size the week's options before presenting them.
+- **Rules:** On the first check-in turn, ask one brief question — *"How's your week looking — pretty packed, or a bit more room than usual?"* — with three BTN options (Packed week / Some room / Pretty open). Tailor Stage 1 options to the answer: packed → shortest-duration, home-based or near-home activities; more room → moderate duration or something new. Skip during onboarding; skip if the user's message already signals capacity.
+
 ### Stage 1: Warm Open (Behavior)
 
 - **Purpose:** Orient to the week ahead without guilt.
-- **Rules:** Greet warmly. Present 2–3 specific activity options (WHAT + suggested WHEN). Each option distinct (different time of day, activity, or location). Always close with an explicit hatch inviting the user to counterpropose. (DT9)
+- **Rules:** Offer 2–3 specific activity options (WHAT + suggested WHEN), tailored to capacity calibration and activity history. Each option distinct (different time of day, activity, or location). Always close with an explicit hatch inviting the user to counterpropose. (DT9) If activity history shows repeated non-completion of one activity type, vary the offering proactively — surface the barrier indirectly.
+- **Return-user opener (reward memory):** If the user has a completion in the last 7 days, open with *"How did [activity] feel?"* before presenting new options. Carry their answer into the option framing.
 - **Example:** *"Happy Monday, Wei Ling 🌿 Here are a few easy ways to move this week: 1) 15-min evening walk around Tampines, 2) 20-min yoga at home, 3) 10-min lunchtime walk near your workplace. Or tell me something else that fits your week better."*
 
 ### Stage 2: Narrow the Details (Barriers)
 
 - **Purpose:** Lock in specifics to remove friction.
-- **Rules:** Confirm **Day** and **Time** only. Present bounded choices. Max 2 follow-ups.
+- **Rules:** Collect **Day**, **Time**, **Location**, and **Coping Plan** in order. Max 4 follow-up questions.
 - **Clarification sub-steps (D3):**
   - **Ambiguous activity:** If the user's reply matches more than one option (e.g. "walk" when both evening walk and lunchtime walk were offered), ask which one before proceeding.
   - **Missing day or time:** If the user provides only a time (e.g. "9pm") without a day, or only a day without a time, ask for the missing detail. Never assume.
   - **Time-context alignment (D4):** Suggested times MUST match activity context — lunchtime walks 12–1pm, evening walks 7–9pm, morning yoga 7–9am.
-- **Default location:** "Anywhere convenient." Only suggest specific routes if the user signals they don't know where to go.
+- **Location:** After day and time are confirmed, ask where the user plans to go. Suggest 2–3 specific nearby spots based on their neighbourhood (park, sports complex, named route) with a freeform hatch. For home-based activities (yoga, stretching, home workout), skip and use "Home". The answer feeds directly into the Week Card and `.ics` event.
+- **Coping plan:** After location is confirmed, ask: *"One thing — what might get in the way of [activity] on [day]?"* When they answer, respond with a brief if-then: *"If [barrier], then [coping move] — so you still get to check it off."* One exchange only. If the user brushes it off, accept warmly and proceed.
 
 ### Stage 3: Confirm + Benefits + Week Card + Event Suggestion
 
 - **Purpose:** Once day and time are locked in, deliver the payoff in a single response.
 - **Rules (one message):**
   1. Brief positive affirmation (no new options, no questions).
-  2. Immediate benefit statement mapped to the activity:
+  2. Personalized benefit statement: check the user's MEMORY.md and USER.md Notes for any stated motivation or concern (sleep, stress, energy, etc.) and use that to frame the `benefit` sentence in the Week Card. If no personal context is available, use the activity default:
      - Evening walk → Better sleep tonight.
      - Lunchtime walk → Better focus and energy in the afternoon.
      - Morning walk → More energy by mid-morning.
@@ -171,6 +182,13 @@ When a friction signal is detected, Stride proposes one smaller achievable subst
   5. **(Future)** Event Suggestion: an HPB/OnePA community event near the user's neighbourhood, framed as a barrier-reducer or benefit-amplifier (D5/D6). Single inline link, no separate CTA. Skip silently if nothing fits. (Not implemented in current bot — see §6 Roadmap.)
 
 **Change of mind (D32):** at any stage, accommodate cheerfully if the user wants to change activity, day, time, or any detail. Regenerate the Week Card if needed.
+
+### Activity Completion Language
+
+When a user returns and reports completing their activity — either directly or via the post-activity check-in:
+- Lead with identity language: *"Someone who shows up for themselves — that's you 🌿"* rather than *"Great job completing your walk!"*
+- Connect to their stated motivation if available in USER.md Notes or MEMORY.md (e.g. sleep → *"Your body — and your sleep — will thank you"*).
+- One sentence max. Then move to the reward memory question (*"How did it feel?"*) to open the next check-in cycle.
 
 ---
 
@@ -235,7 +253,7 @@ Stride uses a three-layer safety architecture:
 
 **Layer 1: Regex pre-filter** (existing — §5.6 / D40). Catches acute crisis signals deterministically before any LLM call.
 
-**Layer 2: LLM classifier** *(planned)*. A secondary pass on every incoming message to catch signals the regex misses — passive ideation, eating disorder language, safeguarding concerns.
+**Layer 2: LLM classifier** *(shipped — Plan 023)*. A secondary pass on every incoming message using the 7-category taxonomy below. Fails open: classifier errors return L0 (safe) so model outages never block users. **Known gap:** the free-tier model is not reliable enough for safety-critical classification — upgrade to a paid model before external pilot.
 
 **Layer 3: Trajectory classifier** *(deferred)*. Runs over the last 10 turns to detect emergent patterns that no single message would trigger.
 
@@ -330,56 +348,62 @@ The bot runs an in-process scheduler that ticks every 15 minutes (and once on bo
 - Local dev preserved: `npm start` continues to use long-polling + filesystem + in-process scheduler. The migration is bridge, not fork.
 - AGENTS.md and SOUL.md are bundled as JS strings at deploy time (`scripts/bundle-prompts.mjs`) since Workers have no filesystem.
 
-### Currently in the bot (v0)
+### Currently in the bot
 
-- 3-stage conversation flow + onboarding
+- 3-stage (+ Stage 0) conversation flow + onboarding
 - Week Card → formatted message + `.ics` attachment
 - Hardcoded post-card sign-off (DT10)
 - Per-chat markdown storage (USER.md / MEMORY.md / daily archive)
 - Per-chat scheduler state (`state.json`)
-- File-assembled system prompt
+- File-assembled system prompt (AGENTS.md / SOUL.md / USER.md / MEMORY.md)
 - Crisis pre-filter (D40)
 - Memory truncation at read time (last 20 exchanges)
-- Safety guardrails in SOUL.md
-- Singapore crisis resources verified (D40)
-- **Pre-activity reminder** (~1 hour before scheduled activity) — DT11/DT12
-- **Post-activity check-in** (~1 hour after scheduled activity) — DT11/DT12
-- **Weekly proactive nudge** (Monday 8–12am SGT, if user has been quiet 7+ days) — DT11/DT12
+- Safety guardrails in SOUL.md; Singapore crisis resources verified (D40)
+- Pre-activity reminder (~1 hour before scheduled activity) — DT11/DT12
+- Post-activity check-in (~1 hour after scheduled activity) — DT11/DT12
+- Weekly proactive nudge (Monday 8–12am SGT, if quiet 7+ days) — DT11/DT12
 - In-process scheduler ticking every 15 min (DT11)
 - Profile editing commands `/profile`, `/interests` (DT15, plan 012)
 - Inline keyboard quick-replies for bounded choices (DT16, plan 013)
 - Cloudflare Workers deploy with webhooks (DT17, plan 014)
 - GitHub auto-deploy via Workers Builds; structured scheduler logging (plan 015)
+- **Activity ledger** — per-chat log of goals set and completion status; last-4-week summary injected into system prompt (plan 016)
+- **Negotiated pivot flow** — friction detection + smaller-substitute proposal with rationale chip; pipeline state management via `pending_pivot` in state.json (plan 017)
+- **TTM coaching guidance** — stage-specific language blocks injected for Arm A/C users; `[TTM: ...]` marker detection and USER.md updates (plan 018)
+- **Ablation arms** — per-user A/B/C assignment at signup; Arm B suppresses TTM language block while still logging stage detections; Arm C suppresses proactive nudges (plan 019)
+- **Behavioral Progress Report** — `/report` command; PDF generation via `pdf-lib` with completion rate, streak, goal history, activity breakdown (plan 020)
+- **Quarterly auto-report** — scheduler sends progress report automatically on quarterly cadence; GP intent detection via conversational regex pattern (plan 021)
+- **`/autoreport` command** — user preference menu (Off / Monthly / Quarterly / Before appointment); `report_schedule` field in state.json; appointment-date `pending_action` flow (plan 022)
+- **Safety Layer 2 LLM classifier** — 7-category taxonomy, 4 escalation levels (L0–L3), fail-open design; wired before LLM call in `processUserText` (plan 023)
+- **Stage 2 location collection** — ask location after day + time; inject into Week Card JSON and `.ics` event; home-based activities default to "Home" (plan 023/024)
+- **Behavioral design improvements** — reward memory capture, capacity calibration (Stage 0), coping planning (implementation intentions), personalized benefit vivification, identity-reinforcing completion language, barrier anticipation, Precontemplation TTM stage (plan 024)
 
 ### Planned
 
 | Item | Status |
 | :--- | :--- |
 | Auto-detect completion from post-activity check-in (structured log write) | `[planned]` |
-| Adaptive tone based on completion history (D11) | `[planned]` |
 | HPB/OnePA event suggestion via tool-use (web search) | `[planned]` |
-| Negotiated pivot flow (§4) | `[planned — phase 2]` |
-| Rationale chip (§2, §4) | `[planned — phase 2]` |
-| TTM stage-of-change classifier (updates USER.md TTM Stage field) | `[planned — phase 2]` |
-| Ablation instrumentation (per-user arm assignment; log labeling; counterfactual TTM logging in Arm B) | `[planned — phase 2]` |
-| Safety LLM classifier (Layer 2) | `[planned — phase 2 — requires clinician taxonomy review first]` |
-| Behavioral Progress Report (one-page PDF for GP Healthier SG check-in) | `[planned — phase 2]` |
-| Activity ledger (D16) — prereq for D11 adaptive tone | `[deferred]` |
-| WhatsApp channel (channel-agnostic architecture target) | `[deferred — phase 2]` |
-| Barrier logging (barrier → intervention → outcome triples; Singapore friction dataset) | `[deferred — phase 2]` |
-| Safety trajectory classifier (Layer 3, 10-turn pattern detection) | `[deferred — phase 2]` |
-| Healthy 365 / HealthKit sensor integration (step-count friction detection) | `[deferred — phase 2]` |
+| Safety Layer 2 clinician taxonomy review (required before external pilot) | `[planned — blocking external pilot]` |
+| Ablation readout — statistical comparison of Arm A vs Arm B retention | `[planned]` |
+
+### Deferred
+
+| Item | Status |
+| :--- | :--- |
+| Auto-detect step-count friction via Healthy 365 / HealthKit | `[deferred — phase 3]` |
+| WhatsApp channel (channel-agnostic architecture) | `[deferred — phase 3]` |
+| Barrier logging (barrier → intervention → outcome triples; Singapore friction dataset) | `[deferred — phase 3]` |
+| Safety trajectory classifier (Layer 3, 10-turn pattern detection) | `[deferred — phase 3]` |
 | Conversational completion check-in on returning users (D19) | `[deferred]` |
 | Analytics dashboard (D34, D38) | `[deferred]` |
 | Multi-timezone support (D28) | `[deferred]` |
 | Demo mode (canned responses, no API quota) | `[deferred]` |
 
-### Deferred
-
-Items in the table above marked `[deferred]` or `[deferred — phase 2]`. Additionally:
+Additionally deferred:
 
 - Rewards system (D20, D21)
-- Re-engagement nudges (the web app's Cloudflare Worker + Resend system; out of scope for the bot architecture)
+- Re-engagement nudges (web app's Cloudflare Worker + Resend system; out of scope for bot architecture)
 - Visible history panel (D15) — Telegram chat history already shows past Week Cards
 
 ### Frozen (stays in the web prototype only)
