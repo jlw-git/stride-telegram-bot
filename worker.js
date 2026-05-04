@@ -53,11 +53,51 @@ function getBot(env) {
   return _bot;
 }
 
+// Idempotency window for Telegram webhook retries. Telegram retries on any
+// non-2xx response; without this guard, a transient 500 mid-handler causes the
+// same update to be processed twice (e.g. duplicate Week Card broadcasts).
+// 5 min is far longer than Telegram's retry window and well below KV's max TTL.
+const UPDATE_TTL_SECONDS = 300;
+
 export default {
   async fetch(request, env, ctx) {
     setStorage(makeKvStorage(env.STRIDE_KV));
+
+    // Idempotency: skip updates we've already processed.
+    let updateId = null;
+    try {
+      const cloned = request.clone();
+      const body = await cloned.json();
+      updateId = body?.update_id ?? null;
+    } catch {
+      // Malformed body — let webhookCallback handle/log it.
+    }
+
+    if (updateId !== null) {
+      const key = `update:${updateId}`;
+      const seen = await env.STRIDE_KV.get(key);
+      if (seen) {
+        console.log(JSON.stringify({ event: "webhook_duplicate_skipped", update_id: updateId }));
+        return new Response("ok", { status: 200 });
+      }
+      await env.STRIDE_KV.put(key, "1", { expirationTtl: UPDATE_TTL_SECONDS });
+    }
+
+    // Always return 200 to Telegram, even if the handler throws. Otherwise
+    // Telegram retries the same update and we double-process replies that
+    // already went out before the failure.
     const bot = getBot(env);
-    return webhookCallback(bot, "cloudflare-mod")(request);
+    try {
+      return await webhookCallback(bot, "cloudflare-mod")(request);
+    } catch (err) {
+      console.error(JSON.stringify({
+        event: "webhook_handler_error",
+        update_id: updateId,
+        message: err?.message,
+        stack: err?.stack,
+      }));
+      return new Response("ok", { status: 200 });
+    }
   },
 
   async scheduled(event, env, ctx) {
