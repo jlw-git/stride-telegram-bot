@@ -204,7 +204,8 @@ function cardCaption(card) {
     "",
     `_${card.benefit}_`,
     "",
-    "All set 🌿 Tap to save to your calendar — it comes with a 30-min reminder. Message me after your activity, or when you're ready for next week.",
+    "All set. Tap to save to your calendar — it comes with a 30-min reminder.",
+    "Message me after your activity, or when you're ready for next week.",
   );
   return lines.join("\n");
 }
@@ -552,11 +553,12 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
 
   if (card) {
     const scheduled = nextOccurrence(card.day, card.time);
+    let scheduledDate = null;
     if (scheduled) {
       const yyyy = scheduled.getFullYear();
       const mm = String(scheduled.getMonth() + 1).padStart(2, "0");
       const dd = String(scheduled.getDate()).padStart(2, "0");
-      const scheduledDate = `${yyyy}-${mm}-${dd}`;
+      scheduledDate = `${yyyy}-${mm}-${dd}`;
       await setCurrentGoal(chatId, {
         activity: card.activity,
         duration: card.duration,
@@ -583,7 +585,8 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
 
     const ics = buildIcs(card);
     if (ics) {
-      const filename = `${slugifyActivity(card.activity)}.ics`;
+      const slug = slugifyActivity(card.activity);
+      const filename = scheduledDate ? `${slug}-${scheduledDate}.ics` : `${slug}.ics`;
       await ctx.replyWithDocument(new InputFile(ics, filename), {
         caption: cardCaption(card),
         parse_mode: "Markdown",
@@ -591,7 +594,7 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
     } else {
       // No ICS (unparseable day/time) — send card as text with the CTA.
       await ctx.reply(
-        formatCard(card) + "\n\nAll set 🌿 Message me after your activity, or when you're ready for next week.",
+        formatCard(card) + "\n\nAll set. Message me after your activity, or when you're ready for next week.",
         { parse_mode: "Markdown" },
       );
     }

@@ -1,8 +1,34 @@
 ---
 plan: 028
 title: webhook fast-200-ok + update_id dedup (kill the retry storm)
-status: proposed
+status: shipped (partial — items 1 + 2 on 2026-05-04; item 3 deferred)
 ---
+
+## Shipped (2026-05-04)
+
+Triggered by a fresh duplicate-Week-Card incident at 22:16 on 2026-05-04 — the
+same root cause as the 2026-05-03 storm. `getWebhookInfo` confirmed the Worker
+returned a 500 mid-update, Telegram retried, and the user saw the Week Card +
+group suggestion broadcast twice.
+
+Implemented in [worker.js](../worker.js):
+
+- **#1 fast-200 (lite)**: wrapped `webhookCallback` in try/catch — handler
+  errors are logged and the response becomes a 200 so Telegram doesn't retry.
+  Differs from the plan's `ctx.waitUntil` form (we still await the handler);
+  both achieve the no-retry-storm property given dedup is in place.
+- **#2 update_id dedup**: inline at the top of `fetch` rather than as a
+  `chatStore.tryClaimUpdate` helper. Uses `env.STRIDE_KV.put(..., {
+  expirationTtl: 300 })` directly. 5-min TTL is plenty for Telegram's retry
+  window and avoids the 24h key footprint the original plan proposed.
+
+Deferred:
+
+- **#3 per-chat snag-throttle**: not implemented. Lower priority once dedup
+  blocks the retry-amplification path; revisit if "Sorry…" still bursts in
+  practice.
+
+
 
 ## Problem
 
