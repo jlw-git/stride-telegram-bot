@@ -338,6 +338,41 @@ The bot runs an in-process scheduler that ticks every 15 minutes (and once on bo
 
 **Honest limit:** in-process scheduler only fires while the bot is running. If the process is down at T−60min, the pre-reminder doesn't fire (the `.ics` calendar reminder still does — that's an OS-level alarm). Post-checkin and weekly nudge are caught up on next boot. Production fix: deploy to a 24/7 host. (DT11)
 
+### 5.13 What's LLM vs what's rules-based
+
+Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are model-generated, but every safety-critical, deterministic, or cost-sensitive surface is hardcoded. The split is intentional — model output is unpredictable, so anything the user must never see fail (crisis routing, calendar files, scheduled reminders) is rule-driven.
+
+**LLM-driven** (every turn or on demand):
+
+| Surface | Model | Where |
+| :--- | :--- | :--- |
+| Main coaching conversation (Stages 0–3, onboarding, pivot framing, completion language) | `OPENROUTER_MODEL` (default `nvidia/nemotron-3-nano-30b-a3b:free`) | `app.js` → OpenRouter |
+| Week Card JSON, `[BTN: ...]`, `[TTM: ...]`, `ONBOARD_COMPLETE: ...` markers | same coaching model | emitted inline; parsed by `weekCard.extract()` |
+| Safety Layer 2 classifier (7-category taxonomy → L0–L3) | same coaching model (paid model required before pilot — §5.7) | `safetyClassifier.classify` |
+| Check-in completion classifier (ambiguous post-activity replies) | same coaching model | `safetyClassifier.classifyCheckin`, fallback after regex |
+| HPB/OnePA event scout (web search) | `EVENT_SCOUT_MODEL` (Perplexity sonar via OpenRouter; currently `off`) | `eventScout.js` |
+
+**Rules-based / deterministic** (never calls the LLM):
+
+| Surface | Where |
+| :--- | :--- |
+| Layer 1 crisis pre-filter (regex + hardcoded SG resources) | `crisisFilter.js` (D40) |
+| Safety Layer 2 response copy (per-category hardcoded text + SG helplines) | `safetyClassifier.SAFETY_COPY` |
+| `/start` greeting, post-Week-Card sign-off (DT10), pivot offer copy, scheduler reminder copy (DT12) | hardcoded strings in `app.js`, `scheduler.js` |
+| `.ics` file generation + 30-min `VALARM` | `weekCard.buildIcs` |
+| In-process scheduler (15-min tick, pre/post/weekly reminder timing) | `scheduler.js` |
+| In-conversation friction trigger (`FRICTION_RE`), GP-report intent (`GP_REPORT_RE`), check-in completion fast-path (`detectCompletion`), pivot accept/decline (`PIVOT_ACCEPT_RE`/`PIVOT_DECLINE_RE`), appointment-date parsing | regex helpers in `app.js` |
+| Negotiated-pivot substitute generation (half-duration / 10-min / tomorrow rule) | `computePivot` in `app.js` |
+| Onboarding gate — switches system prompt to `ONBOARDING_PREAMBLE` while `USER.md` Profile is empty (DT14) | `prompts.isNewUser` |
+| Profile commands (`/profile`, `/interests`, `/reset`, `pending_action` state machine) | `app.js` callback handlers |
+| System prompt assembly (mechanical concatenation of `AGENTS.md` + `SOUL.md` + `USER.md` + `MEMORY.md` + current-context header) | `prompts.buildSystemPrompt` |
+| Memory truncation (last 20 exchanges), lazy daily rollover, activity ledger | `chatStore.js` |
+| Ablation arm assignment (hash-based, immutable from signup), Arm B/C suppression | `chatStore.assignArm`, `app.js`, `scheduler.js` |
+| Behavioral Progress Report PDF | `report.js` (`pdf-lib` from ledger data) |
+| Allowlist (`ALLOWED_USER_IDS`), `pending_action` slash-command bypass | `app.js` |
+
+**Design rule:** if a surface is safety-critical (crisis routing, helplines), legally sensitive (medical disclaimers), or has zero room for variance (calendar files, scheduled timing), it is rules-based. If it needs warmth, contextual reasoning, or per-user adaptation (TTM stage, capacity calibration, personalized benefit), it is LLM-driven. The pivot flow is a hybrid: the *substitute* is computed by rule (`computePivot`), but the *offer language* and *rationale chip* are LLM-generated using that computed substitute as context.
+
 ---
 
 ## 6. Roadmap
