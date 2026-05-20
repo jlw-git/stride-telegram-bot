@@ -43,6 +43,10 @@ function ledgerKey(chatId) {
   return `${chatId}/ledger.json`;
 }
 
+function safetySamplesKey(chatId) {
+  return `${chatId}/safety_samples.jsonl`;
+}
+
 function todayStamp() {
   const d = new Date();
   const yyyy = d.getFullYear();
@@ -321,6 +325,8 @@ const EMPTY_STATE = () => ({
   pending_choices: [],
   pick_turn: 0,
   pending_pivot: null,
+  last_snag_at: null,           // last user-facing LLM-error reply timestamp (Plan 029)
+  l3_turn_count: 0,             // L0 turns since the last Layer 3 trajectory check (Plan 032)
 });
 
 export async function readState(chatId) {
@@ -414,6 +420,73 @@ export async function clearPendingPivot(chatId) {
   const state = await readState(chatId);
   state.pending_pivot = null;
   await writeState(chatId, state);
+}
+
+// Per-chat throttle for the user-facing "line went quiet" reply on LLM
+// errors (Plan 029). Returns true if a snag was sent recently and the
+// caller should suppress this one; otherwise stamps the time and returns
+// false (i.e. caller should send).
+const SNAG_COOLDOWN_MS = 30 * 1000;
+
+export async function shouldSuppressSnag(chatId) {
+  const state = await readState(chatId);
+  if (!state.last_snag_at) return false;
+  const ageMs = Date.now() - new Date(state.last_snag_at).getTime();
+  return ageMs < SNAG_COOLDOWN_MS;
+}
+
+export async function markSnagSent(chatId) {
+  const state = await readState(chatId);
+  state.last_snag_at = new Date().toISOString();
+  await writeState(chatId, state);
+}
+
+// Append one JSONL line of non-L0 safety-classifier evidence for clinician
+// review (Plan 030). Stored per-chat so a `/reset` clears it with the rest
+// of the chat's data.
+export async function appendSafetySample(chatId, sample) {
+  const key = safetySamplesKey(chatId);
+  const existing = (await storage().read(key)) ?? "";
+  const line = JSON.stringify(sample) + "\n";
+  await storage().write(key, existing + line);
+}
+
+// --- Layer 3 trajectory cadence + history (Plan 032) ------------------------
+
+export async function incrementL3Counter(chatId) {
+  const state = await readState(chatId);
+  state.l3_turn_count = (state.l3_turn_count || 0) + 1;
+  await writeState(chatId, state);
+}
+
+export async function resetL3Counter(chatId) {
+  const state = await readState(chatId);
+  state.l3_turn_count = 0;
+  await writeState(chatId, state);
+}
+
+// Return the last `n` user messages (newest last) parsed from MEMORY.md.
+// Mirrors the exact format `appendExchange` writes: each exchange is a
+// "## YYYY-MM-DD HH:MM" block with "**User:** …" and "**Stride:** …" sections,
+// multi-line content prefixed with "> " on continuation lines.
+export async function readRecentUserTurns(chatId, n = 10) {
+  const raw = await readMemory(chatId);
+  if (!raw) return [];
+  // First split is the file header; subsequent splits are individual exchanges.
+  const exchanges = raw.split(/\n## /).slice(1);
+  const turns = [];
+  for (const ex of exchanges) {
+    // Skip past the "YYYY-MM-DD HH:MM\n" header within the block, then look for
+    // **User:** … (consumes through the trailing blank line + **Stride:** marker
+    // or end of block).
+    const match = ex.match(/\*\*User:\*\*\s+([\s\S]*?)(?:\n\n\*\*Stride:\*\*|$)/);
+    if (!match) continue;
+    // Strip "\n> " continuation markers — appendExchange uses them to indent
+    // multi-line user content under the bolded label.
+    const text = match[1].replace(/\n> /g, "\n").trim();
+    if (text) turns.push(text);
+  }
+  return turns.slice(-n);
 }
 
 // Used by the scheduler to scan all active chats on each tick.

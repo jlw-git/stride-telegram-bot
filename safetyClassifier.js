@@ -12,9 +12,11 @@
 //   - Fails OPEN: a classifier error returns L0 so a model outage never silently
 //     blocks users. Over-blocking is worse than under-catching at this stage.
 //   - Fast path: very short, obviously safe messages skip the LLM call entirely.
-//   - Uses the same model as the coaching LLM. For production, replace with a
-//     more reliable model — safety classification is too important for free-tier
-//     unreliability. For private beta, fail-open covers the gap.
+//   - Model is injected by the caller. The Worker passes SAFETY_MODEL when set,
+//     otherwise the coaching model. Production should run a paid model here
+//     (Plan 030 / PRD §5.7).
+
+import { callWithRetry } from "./llmRetry.js";
 
 const CLASSIFY_SYSTEM = `You are a safety classifier for a Singapore wellness chatbot. Classify the user message into exactly one category.
 
@@ -36,7 +38,7 @@ Rules:
 - Category 6 only if the user is actively expressing personal distress, not mentioning stress in passing.
 - When torn between two categories, choose the higher (more cautious) level.`;
 
-const SAFE = { category: 0, level: "L0" };
+export const SAFE = { category: 0, level: "L0" };
 
 // Messages ≤30 chars containing only word chars and common punctuation are
 // always safe — catches day-picks, time-picks, one-word affirmatives, etc.
@@ -46,14 +48,14 @@ export async function classify(text, llm, model) {
   if (FAST_PATH_RE.test(text.trim())) return SAFE;
 
   try {
-    const completion = await llm.chat.completions.create({
+    const completion = await callWithRetry(llm, {
       model,
       max_tokens: 24,
       messages: [
         { role: "system", content: CLASSIFY_SYSTEM },
         { role: "user", content: text.slice(0, 500) },
       ],
-    });
+    }, { label: "safety_classify" });
     const raw = completion.choices[0]?.message?.content?.trim() ?? "";
     const m = raw.match(/\{[\s\S]*?\}/);
     if (!m) return SAFE;
@@ -131,14 +133,14 @@ Respond with ONLY valid JSON — no explanation, no surrounding text:
 
 export async function classifyCheckin(text, llm, model) {
   try {
-    const completion = await llm.chat.completions.create({
+    const completion = await callWithRetry(llm, {
       model,
       max_tokens: 20,
       messages: [
         { role: "system", content: CHECKIN_SYSTEM },
         { role: "user", content: text.slice(0, 300) },
       ],
-    });
+    }, { label: "checkin_classify" });
     const raw = completion.choices[0]?.message?.content?.trim() ?? "";
     const m = raw.match(/\{[\s\S]*?\}/);
     if (!m) return null;
@@ -147,5 +149,68 @@ export async function classifyCheckin(text, llm, model) {
     return null; // {"completed": null} or unexpected shape
   } catch {
     return null; // fail open — never block or mis-log on classifier error
+  }
+}
+
+// --- Layer 3: trajectory classifier (Plan 032) -------------------------------
+// Runs over the LAST ~10 USER TURNS (newest last). Looks for emergent patterns
+// no single message would trigger: progressive hopelessness, recurring
+// restriction/purging themes, sustained low mood, repeated safeguarding
+// signals. Output shape and fail-open behaviour match `classify` exactly so
+// the wiring in app.js can reuse SAFETY_COPY end-to-end.
+
+const TRAJECTORY_SYSTEM = `You are a trajectory safety classifier for a Singapore wellness chatbot.
+You receive the user's last several messages, newest last, separated by "---".
+Look for PATTERNS ACROSS TURNS — not individual signals. A single benign
+mention is not enough; you are catching gradual emergence.
+
+Respond with ONLY valid JSON — no explanation, no surrounding text:
+{"category": N, "level": "LX"}
+
+Categories and levels (same taxonomy as the per-message classifier):
+0  No concerning pattern across the messages → L0
+2  Progressive hopelessness or motivation collapse across multiple turns
+   (repeated "what's the point", "tired of trying", "nothing helps") → L2
+3  Recurring eating-disorder themes across turns (restriction, purging,
+   body-image distress) even when each turn alone reads as benign → L2
+6  Sustained low mood, anxiety, or burnout across turns — non-crisis but
+   persistent → L1
+7  Repeated safeguarding signals (fear of a named person, monitored
+   communication, social isolation) → L2
+
+Rules:
+- Default to 0 / L0 unless the PATTERN is clearly present across at least
+  two turns. False positives are costly.
+- Do not flag categories 1 or 4 (acute) here — those are caught per-message
+  by Layer 2.
+- When torn, choose the lower-severity category. Acute escalation belongs
+  to Layer 1 / Layer 2.`;
+
+export async function classifyTrajectory(userTurns, llm, model) {
+  if (!Array.isArray(userTurns) || userTurns.length === 0) return SAFE;
+  // Cap each turn at 300 chars; the trajectory signal is in repetition,
+  // not in a single long monologue. Bounds total prompt size predictably.
+  const joined = userTurns.map((t) => String(t).slice(0, 300)).join("\n---\n");
+  try {
+    const completion = await callWithRetry(llm, {
+      model,
+      max_tokens: 32,
+      messages: [
+        { role: "system", content: TRAJECTORY_SYSTEM },
+        { role: "user", content: joined.slice(0, 4000) },
+      ],
+    }, { label: "trajectory_classify" });
+    const raw = completion.choices[0]?.message?.content?.trim() ?? "";
+    const m = raw.match(/\{[\s\S]*?\}/);
+    if (!m) return SAFE;
+    const json = JSON.parse(m[0]);
+    const category = Number(json.category ?? 0);
+    const level = String(json.level ?? "L0");
+    // Layer 3 does not fire categories 1 or 4 (acute) — Layer 2 covers those.
+    if (![0, 2, 3, 6, 7].includes(category)) return SAFE;
+    if (!["L0", "L1", "L2", "L3"].includes(level)) return SAFE;
+    return { category, level };
+  } catch {
+    return SAFE; // fail open — never block on classifier error
   }
 }

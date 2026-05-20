@@ -28,13 +28,20 @@ import {
   updateLedgerCompletion,
   getLedgerEntries,
   setReportSchedule,
+  shouldSuppressSnag,
+  markSnagSent,
+  appendSafetySample,
+  incrementL3Counter,
+  resetL3Counter,
+  readRecentUserTurns,
 } from "./chatStore.js";
 import { buildSystemPrompt } from "./prompts.js";
 import { extract, formatCard, buildIcs, nextOccurrence } from "./weekCard.js";
 import { triggers as crisisTriggers, CRISIS_RESPONSE } from "./crisisFilter.js";
-import { classify, safetyResponse, classifyCheckin } from "./safetyClassifier.js";
+import { classify, safetyResponse, classifyCheckin, classifyTrajectory } from "./safetyClassifier.js";
 import { buildReport } from "./report.js";
 import { findEvents } from "./eventScout.js";
+import { callWithRetry } from "./llmRetry.js";
 
 // Structured event logger — matches scheduler.js pattern for Cloudflare Logs.
 function log(event, data = {}) {
@@ -128,6 +135,16 @@ function detectPivotAccept(text) {
   if (PIVOT_DECLINE_RE.test(text)) return false;
   return null;
 }
+
+// --- Layer 3 trajectory classifier cadence (Plan 032) -----------------------
+
+// Run the trajectory classifier once every L3_INTERVAL Layer-2-L0 turns,
+// scanning the last L3_WINDOW user turns, but only once we have at least
+// L3_MIN_TURNS of recent context to look at. Hardcoded — cadence is product
+// behaviour, not deploy config.
+const L3_INTERVAL = 5;
+const L3_WINDOW = 10;
+const L3_MIN_TURNS = 4;
 
 // --- TTM stage helpers (Plan 018) -------------------------------------------
 
@@ -256,7 +273,7 @@ async function applyPendingEdit(chatId, action, text) {
 
 // Core message-processing pipeline. Called by both bot.on("message:text")
 // (typed input) and the pick:* callback handler (button taps). (Plan 013)
-export async function processUserText(ctx, chatId, userText, llm, model, scoutModel) {
+export async function processUserText(ctx, chatId, userText, llm, model, scoutModel, safetyModel) {
   await ensureChat(chatId);
   await rolloverIfNewDay(chatId);
   // Update last-active stamp BEFORE the LLM call so the weekly-nudge
@@ -294,7 +311,7 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
       // Step 1: fast regex path. Step 2: LLM classifier if ambiguous (Plan 025).
       let completed = detectCompletion(userText);
       if (completed === null) {
-        completed = await classifyCheckin(userText, llm, model);
+        completed = await classifyCheckin(userText, llm, safetyModel || model);
       }
       if (completed !== null) {
         const freshState = await readState(chatId);
@@ -425,7 +442,11 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
 
   // Layer 2: LLM safety classifier — catches signals Layer 1 misses. (Plan 023)
   // ⚠️  Taxonomy requires clinician review before external pilot (PRD §5.7).
-  const { category, level } = await classify(userText, llm, model);
+  // Uses SAFETY_MODEL when configured (Plan 030), otherwise falls back to the
+  // coaching model. Non-L0 verdicts are written to safety_samples.jsonl for
+  // clinician review.
+  const safetyModelInUse = safetyModel || model;
+  const { category, level } = await classify(userText, llm, safetyModelInUse);
   if (level !== "L0") {
     const copy = safetyResponse(category);
     if (copy) {
@@ -442,7 +463,70 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
         );
       }
       log("safety_classifier", { chatId, category, level, arm });
+      // Persist a redacted evidence line for clinician review (Plan 030).
+      await appendSafetySample(chatId, {
+        ts: new Date().toISOString(),
+        chatId: String(chatId),
+        category,
+        level,
+        text: userText.slice(0, 200),
+        model: safetyModelInUse,
+      });
       return;
+    }
+  }
+
+  // Layer 3: trajectory classifier (Plan 032). Scans the last L3_WINDOW user
+  // turns for emergent patterns Layer 2 can't see on a single message. Runs
+  // every L3_INTERVAL L0 turns; skipped while a multi-turn flow is pending
+  // so it doesn't preempt pivot/edit/checkin. Fail-open via classifyTrajectory.
+  await incrementL3Counter(chatId);
+  const l3State = await readState(chatId);
+  if (!l3State.pending_action && (l3State.l3_turn_count || 0) >= L3_INTERVAL) {
+    const recent = await readRecentUserTurns(chatId, L3_WINDOW);
+    if (recent.length >= L3_MIN_TURNS) {
+      await resetL3Counter(chatId);
+      const { category: l3Cat, level: l3Level } = await classifyTrajectory(
+        recent,
+        llm,
+        safetyModelInUse,
+      );
+      if (l3Level !== "L0") {
+        const l3Copy = safetyResponse(l3Cat);
+        if (l3Copy) {
+          await ctx.reply(l3Copy, { parse_mode: "Markdown" });
+          await appendExchange(
+            chatId,
+            userText,
+            `[SAFETY_L3_TRAJ_L${l3Level.slice(1)}_CAT${l3Cat}]\n${l3Copy}`,
+          );
+          if (l3Level === "L2" || l3Level === "L3") {
+            await clearPendingAction(chatId);
+            await clearPendingPivot(chatId);
+          }
+          if (l3Level === "L3") {
+            console.error(
+              JSON.stringify({
+                event: "safety_l3_trajectory_review_required",
+                ts: new Date().toISOString(),
+                chatId,
+                category: l3Cat,
+              }),
+            );
+          }
+          log("safety_trajectory", { chatId, category: l3Cat, level: l3Level, arm });
+          await appendSafetySample(chatId, {
+            ts: new Date().toISOString(),
+            chatId: String(chatId),
+            category: l3Cat,
+            level: l3Level,
+            text: recent.slice(-3).join(" || ").slice(0, 200),
+            model: safetyModelInUse,
+            source: "trajectory",
+          });
+          return;
+        }
+      }
     }
   }
 
@@ -462,7 +546,7 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
         { role: "user", content: userText },
       ],
     };
-    const completion = await llm.chat.completions.create(params);
+    const completion = await callWithRetry(llm, params, { label: "coaching" });
     assistantText = completion.choices[0]?.message?.content?.trim() || "";
 
     if (!assistantText) {
@@ -471,7 +555,7 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
         usage: completion.usage,
         raw_message: completion.choices[0]?.message,
       });
-      const retry = await llm.chat.completions.create(params);
+      const retry = await callWithRetry(llm, params, { label: "coaching_empty_retry" });
       assistantText = retry.choices[0]?.message?.content?.trim() || "";
       if (!assistantText) {
         console.warn("Retry also empty:", {
@@ -482,14 +566,24 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
     }
   } catch (err) {
     console.error("OpenRouter error:", err);
-    await ctx.reply("Sorry, I hit a snag reaching my brain. Mind sending that again?");
+    if (await shouldSuppressSnag(chatId)) {
+      log("snag_throttled", { chatId, kind: "exception" });
+    } else {
+      await markSnagSent(chatId);
+      await ctx.reply("Hmm, my line went quiet for a sec 🌿 Mind trying that again in a moment?");
+    }
     return;
   }
 
   if (!assistantText) {
-    await ctx.reply(
-      "Sorry, my brain stalled on that one 🌿 Could you rephrase, or try again in a moment?",
-    );
+    if (await shouldSuppressSnag(chatId)) {
+      log("snag_throttled", { chatId, kind: "empty" });
+    } else {
+      await markSnagSent(chatId);
+      await ctx.reply(
+        "That one didn't quite come through 🌿 Try rephrasing, or give it another moment?",
+      );
+    }
     return;
   }
 
@@ -654,7 +748,7 @@ async function handlePivotAccepted(ctx, chatId, arm, state) {
 // Wire all command, callback, and message handlers onto a freshly-created Bot.
 // llm + model are passed in so both local and Workers entrypoints can pick
 // their own (different env-var sources, different secret stores).
-export function registerHandlers(bot, llm, model, allowList, scoutModel) {
+export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyModel) {
   bot.use(async (ctx, next) => {
     if (!allowList) return next();
     const id = String(ctx.from?.id ?? "");
@@ -816,11 +910,11 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel) {
     await ctx.answerCallbackQuery();
     await ctx.reply("No worries 🌿 Let's find something that fits better.");
     // Trigger a fresh Stage 1 by treating this as a new message.
-    await processUserText(ctx, chatId, "Let's try something else", llm, model, scoutModel);
+    await processUserText(ctx, chatId, "Let's try something else", llm, model, scoutModel, safetyModel);
   });
 
   bot.on("message:text", async (ctx) => {
-    await processUserText(ctx, ctx.chat.id, ctx.message.text, llm, model, scoutModel);
+    await processUserText(ctx, ctx.chat.id, ctx.message.text, llm, model, scoutModel, safetyModel);
   });
 
   // Inline-keyboard quick-reply taps. (Plan 013 / DT16)
@@ -836,7 +930,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel) {
     await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
     await ctx.answerCallbackQuery();
     await ctx.reply(`✓ ${choice}`);
-    await processUserText(ctx, chatId, choice, llm, model, scoutModel);
+    await processUserText(ctx, chatId, choice, llm, model, scoutModel, safetyModel);
   });
 
   bot.catch((err) => console.error("Bot error:", err));

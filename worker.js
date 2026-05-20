@@ -26,12 +26,16 @@ let _llm = null;
 let _model = null;
 let _allowList = null;
 let _scoutModel = null;
+let _safetyModel = null;
 
 function getBot(env) {
   if (_bot) return _bot;
   _model = env.OPENROUTER_MODEL || "nvidia/nemotron-3-nano-30b-a3b:free";
   // HPB/OnePA event scout model (Plan 026). Set EVENT_SCOUT_MODEL=off to disable.
   _scoutModel = env.EVENT_SCOUT_MODEL ?? "perplexity/llama-3.1-sonar-large-128k-online";
+  // Safety Layer 2 model (Plan 030). When unset, classifier shares the coaching
+  // model. Production should set a paid model — see PRD §5.7.
+  _safetyModel = env.SAFETY_MODEL || null;
   _allowList = env.ALLOWED_USER_IDS
     ? new Set(
         env.ALLOWED_USER_IDS.split(",").map((s) => s.trim()).filter(Boolean),
@@ -49,7 +53,7 @@ function getBot(env) {
   _bot = new Bot(env.TELEGRAM_BOT_TOKEN, {
     botInfo: env.BOT_INFO ? JSON.parse(env.BOT_INFO) : undefined,
   });
-  registerHandlers(_bot, _llm, _model, _allowList, _scoutModel);
+  registerHandlers(_bot, _llm, _model, _allowList, _scoutModel, _safetyModel);
   return _bot;
 }
 

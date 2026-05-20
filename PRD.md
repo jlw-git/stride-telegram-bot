@@ -253,9 +253,9 @@ Stride uses a three-layer safety architecture:
 
 **Layer 1: Regex pre-filter** (existing — §5.6 / D40). Catches acute crisis signals deterministically before any LLM call.
 
-**Layer 2: LLM classifier** *(shipped — Plan 023)*. A secondary pass on every incoming message using the 7-category taxonomy below. Fails open: classifier errors return L0 (safe) so model outages never block users. **Known gap:** the free-tier model is not reliable enough for safety-critical classification — upgrade to a paid model before external pilot.
+**Layer 2: LLM classifier** *(shipped — Plan 023; paid-model knob shipped — Plan 030)*. A secondary pass on every incoming message using the 7-category taxonomy below. Fails open: classifier errors return L0 (safe) so model outages never block users. The classifier model is configurable via `SAFETY_MODEL` (separate from the coaching `OPENROUTER_MODEL`); when unset, falls back to the coaching model. **Hard prerequisite before external pilot:** set `SAFETY_MODEL` to a paid model (≥7B, strong instruction-following, low refusal on benign safety-adjacent text). The free-tier coaching model is not reliable enough for safety-critical classification.
 
-**Layer 3: Trajectory classifier** *(deferred)*. Runs over the last 10 turns to detect emergent patterns that no single message would trigger.
+**Layer 3: Trajectory classifier** *(shipped — Plan 032)*. Runs over the last 10 user turns to detect emergent patterns no single message would trigger: progressive hopelessness (cat 2), recurring eating-disorder themes (cat 3), sustained low mood (cat 6), repeated safeguarding signals (cat 7). Fires once every 5 Layer-2-L0 turns (`L3_INTERVAL`), requires at least 4 prior turns of context, skipped while a `pending_action` flow is active. Acute categories 1 and 4 are intentionally NOT flagged here — Layer 2 / Layer 1 catch those per-message. Same `{category, level}` shape, same `SAFETY_COPY` responses, same fail-open discipline as Layer 2. Verdicts append to `safety_samples.jsonl` with `source: "trajectory"`.
 
 **7-category safety taxonomy:**
 
@@ -280,7 +280,7 @@ Stride uses a three-layer safety architecture:
 
 Singapore crisis resources (verified, D40): **Samaritans of Singapore — call 1767, WhatsApp 9151 1767.** **mindline — call 1771.** Emergency: 995 (ambulance) / 999 (police).
 
-**Known gap (hard prerequisite before external pilot):** The 7-category taxonomy and L1–L3 escalation thresholds have not been reviewed by a Singapore-registered clinician. This review must be completed and documented here before any external user pilot.
+**Known gap (hard prerequisite before external pilot):** The 7-category taxonomy and L1–L3 escalation thresholds have not been reviewed by a Singapore-registered clinician. This review must be completed and documented here before any external user pilot. Per-chat evidence is captured to `sessions/<chatId>/safety_samples.jsonl` (Plan 030) on every non-L0 verdict — fields: ISO timestamp, chatId, category, level, redacted text (≤200 chars), model name. Export via `node scripts/export-safety-samples.mjs` for the clinician packet.
 
 **Coaching-scope guardrails** (encoded in `SOUL.md` Boundaries — unchanged):
 - Scope boundary: wellness coach, not doctor / therapist / dietitian.
@@ -348,8 +348,9 @@ Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are
 | :--- | :--- | :--- |
 | Main coaching conversation (Stages 0–3, onboarding, pivot framing, completion language) | `OPENROUTER_MODEL` (default `nvidia/nemotron-3-nano-30b-a3b:free`) | `app.js` → OpenRouter |
 | Week Card JSON, `[BTN: ...]`, `[TTM: ...]`, `ONBOARD_COMPLETE: ...` markers | same coaching model | emitted inline; parsed by `weekCard.extract()` |
-| Safety Layer 2 classifier (7-category taxonomy → L0–L3) | same coaching model (paid model required before pilot — §5.7) | `safetyClassifier.classify` |
-| Check-in completion classifier (ambiguous post-activity replies) | same coaching model | `safetyClassifier.classifyCheckin`, fallback after regex |
+| Safety Layer 2 classifier (7-category taxonomy → L0–L3) | `SAFETY_MODEL` if set, else coaching model (paid model required before pilot — §5.7) | `safetyClassifier.classify` |
+| Check-in completion classifier (ambiguous post-activity replies) | `SAFETY_MODEL` if set, else coaching model | `safetyClassifier.classifyCheckin`, fallback after regex |
+| Safety Layer 3 trajectory classifier (last 10 user turns, fires every 5 L0 turns) | `SAFETY_MODEL` if set, else coaching model | `safetyClassifier.classifyTrajectory` |
 | HPB/OnePA event scout (web search) | `EVENT_SCOUT_MODEL` (Perplexity sonar via OpenRouter; currently `off`) | `eventScout.js` |
 
 **Rules-based / deterministic** (never calls the LLM):
@@ -370,6 +371,10 @@ Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are
 | Ablation arm assignment (hash-based, immutable from signup), Arm B/C suppression | `chatStore.assignArm`, `app.js`, `scheduler.js` |
 | Behavioral Progress Report PDF | `report.js` (`pdf-lib` from ledger data) |
 | Allowlist (`ALLOWED_USER_IDS`), `pending_action` slash-command bypass | `app.js` |
+| OpenRouter retry/backoff helper (transient 5xx + network errors, ≤2 retries with jitter) | `llmRetry.js` (Plan 029) |
+| Per-chat snag throttle (30-second suppression of duplicate "line went quiet" replies) | `chatStore.shouldSuppressSnag` / `markSnagSent` (Plan 029) |
+| Webhook update_id dedup (5-min KV TTL) + fast-200 on handler error | `worker.js` (Plan 028) |
+| Safety classification sample capture (redacted, per-chat JSONL for clinician review) | `chatStore.appendSafetySample` (Plan 030) |
 
 **Design rule:** if a surface is safety-critical (crisis routing, helplines), legally sensitive (medical disclaimers), or has zero room for variance (calendar files, scheduled timing), it is rules-based. If it needs warmth, contextual reasoning, or per-user adaptation (TTM stage, capacity calibration, personalized benefit), it is LLM-driven. The pivot flow is a hybrid: the *substitute* is computed by rule (`computePivot`), but the *offer language* and *rationale chip* are LLM-generated using that computed substitute as context.
 
@@ -414,12 +419,19 @@ Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are
 - **Behavioral design improvements** — reward memory capture, capacity calibration (Stage 0), coping planning (implementation intentions), personalized benefit vivification, identity-reinforcing completion language, barrier anticipation, Precontemplation TTM stage (plan 024)
 - **Auto-detect completion from ambiguous check-in replies** — LLM classifier (`classifyCheckin`) fires when regex returns null; same fail-open pattern as safety classifier; writes completion to ledger and transitions pivot state (plan 025)
 - **HPB/OnePA event suggestion** — after Week Card delivery, a web-search-capable scout model (`perplexity/llama-3.1-sonar-large-128k-online` via OpenRouter) searches for relevant group events in Singapore; validated result sent as follow-up; controlled by `EVENT_SCOUT_MODEL` env var (plan 026)
+- **Webhook fast-200 + update_id dedup** — webhook handler always returns 200; duplicate `update_id`s are skipped via 5-min KV dedup window so Telegram retries no longer double-process replies (plan 028, partial — per-chat snag throttle deferred to plan 029)
+- **OpenRouter retry + gentler error copy + per-chat snag throttle** — bounded exponential backoff (2 retries on transient 408/429/5xx + network errors) at every LLM call site; warmer error copy; 30-second per-chat throttle so a single outage burst surfaces at most one apology (plan 029)
+- **Safety Layer 2 paid-model knob + sample capture** — `SAFETY_MODEL` env var routes Layer 2 + check-in classifier to a configurable (paid) model independently of the coaching model; non-L0 verdicts are redacted and appended to per-chat `safety_samples.jsonl` for clinician-review packets (plan 030)
+- **Event scout follow-up validator tightened + verification script** — scout responses must include BOTH a date marker (📅) and a URL marker (🔗); `scripts/verify-event-scout.mjs` probes OpenRouter to pick a working web-search model before flipping `EVENT_SCOUT_MODEL` on (plan 031)
+- **Safety Layer 3 trajectory classifier** — scans the last 10 user turns once every 5 L0 turns for patterns no single message would trigger (progressive hopelessness, recurring eating-disorder themes, sustained low mood, repeated safeguarding signals); reuses SAFETY_COPY + SAFETY_MODEL + sample capture from Layers 2/030; verdicts logged as `source: "trajectory"` (plan 032)
 
 ### Planned
 
 | Item | Status |
 | :--- | :--- |
-| Safety Layer 2 clinician taxonomy review (required before external pilot) | `[planned — blocking external pilot]` |
+| Safety Layer 2 clinician taxonomy review (required before external pilot) | `[planned — blocking external pilot; sample capture shipped plan 030]` |
+| Set `SAFETY_MODEL` to a paid OpenRouter model in production wrangler config | `[planned — knob shipped plan 030; pick model at deploy time]` |
+| Verify + flip on `EVENT_SCOUT_MODEL` via `scripts/verify-event-scout.mjs` | `[planned — script shipped plan 031]` |
 | Ablation readout — statistical comparison of Arm A vs Arm B retention | `[planned]` |
 
 ### Deferred
@@ -429,7 +441,7 @@ Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are
 | Auto-detect step-count friction via Healthy 365 / HealthKit | `[deferred — phase 3]` |
 | WhatsApp channel (channel-agnostic architecture) | `[deferred — phase 3]` |
 | Barrier logging (barrier → intervention → outcome triples; Singapore friction dataset) | `[deferred — phase 3]` |
-| Safety trajectory classifier (Layer 3, 10-turn pattern detection) | `[deferred — phase 3]` |
+| Safety trajectory classifier (Layer 3, 10-turn pattern detection) | `[shipped — Plan 032]` |
 | Conversational completion check-in on returning users (D19) | `[deferred]` |
 | Analytics dashboard (D34, D38) | `[deferred]` |
 | Multi-timezone support (D28) | `[deferred]` |
