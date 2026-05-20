@@ -424,12 +424,13 @@ Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are
 - **Safety Layer 2 paid-model knob + sample capture** — `SAFETY_MODEL` env var routes Layer 2 + check-in classifier to a configurable (paid) model independently of the coaching model; non-L0 verdicts are redacted and appended to per-chat `safety_samples.jsonl` for clinician-review packets (plan 030)
 - **Event scout follow-up validator tightened + verification script** — scout responses must include BOTH a date marker (📅) and a URL marker (🔗); `scripts/verify-event-scout.mjs` probes OpenRouter to pick a working web-search model before flipping `EVENT_SCOUT_MODEL` on (plan 031)
 - **Safety Layer 3 trajectory classifier** — scans the last 10 user turns once every 5 L0 turns for patterns no single message would trigger (progressive hopelessness, recurring eating-disorder themes, sustained low mood, repeated safeguarding signals); reuses SAFETY_COPY + SAFETY_MODEL + sample capture from Layers 2/030; verdicts logged as `source: "trajectory"` (plan 032)
+- **Clinician review packet** — `docs/clinician-review-packet.md` template covering Layers 1–3 (taxonomy, escalation matrix, every verbatim response copy, helpline list, Layer 3 cadence, sign-off block); `scripts/build-clinician-packet.mjs` stitches the template with an anonymized sample export (SHA-256-hashed chatId per-export-salt; date-only timestamps) into a dated artifact ready to send (plan 033)
 
 ### Planned
 
 | Item | Status |
 | :--- | :--- |
-| Safety Layer 2 clinician taxonomy review (required before external pilot) | `[planned — blocking external pilot; sample capture shipped plan 030]` |
+| Safety Layer 2 clinician taxonomy review (required before external pilot) | `[planned — packet shipped plan 033; awaiting clinician engagement and sign-off]` |
 | Set `SAFETY_MODEL` to a paid OpenRouter model in production wrangler config | `[planned — knob shipped plan 030; pick model at deploy time]` |
 | Verify + flip on `EVENT_SCOUT_MODEL` via `scripts/verify-event-scout.mjs` | `[planned — script shipped plan 031]` |
 | Ablation readout — statistical comparison of Arm A vs Arm B retention | `[planned]` |
