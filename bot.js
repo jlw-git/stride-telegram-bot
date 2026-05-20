@@ -15,6 +15,7 @@ const {
   OPENROUTER_MODEL,
   ALLOWED_USER_IDS,
   EVENT_SCOUT_MODEL,
+  SAFETY_MODEL,
 } = process.env;
 
 if (!TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN missing in .env");
@@ -24,6 +25,9 @@ const MODEL = OPENROUTER_MODEL || "nvidia/nemotron-3-nano-30b-a3b:free";
 // HPB/OnePA event scout model (Plan 026). Uses a web-search-capable model via
 // OpenRouter. Set EVENT_SCOUT_MODEL=off to disable the feature.
 const SCOUT_MODEL = EVENT_SCOUT_MODEL ?? "perplexity/llama-3.1-sonar-large-128k-online";
+// Safety Layer 2 + check-in classifier model (Plan 030). When unset, falls
+// back to MODEL. Production should run a paid model — see PRD §5.7.
+const SAFETY_MODEL_RESOLVED = SAFETY_MODEL || null;
 
 const allowList = ALLOWED_USER_IDS
   ? new Set(ALLOWED_USER_IDS.split(",").map((s) => s.trim()).filter(Boolean))
@@ -41,8 +45,12 @@ const llm = new OpenAI({
 });
 
 const bot = new Bot(TELEGRAM_BOT_TOKEN);
-registerHandlers(bot, llm, MODEL, allowList, SCOUT_MODEL);
+registerHandlers(bot, llm, MODEL, allowList, SCOUT_MODEL, SAFETY_MODEL_RESOLVED);
 
 bot.start();
-console.log(`Stride bot running on model ${MODEL}. Press Ctrl+C to stop.`);
+console.log(
+  `Stride bot running on model ${MODEL}` +
+    (SAFETY_MODEL_RESOLVED ? ` (safety: ${SAFETY_MODEL_RESOLVED})` : "") +
+    `. Press Ctrl+C to stop.`,
+);
 startScheduler(bot);

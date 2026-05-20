@@ -13,9 +13,12 @@
 //
 // Enabled by default. Set EVENT_SCOUT_MODEL=off to disable the LLM path
 // (the local cache route still works for running/walking).
+// To pick the right model for our OpenRouter tier, run:
+//   node scripts/verify-event-scout.mjs                  (Plan 031)
 
 import { readRunningCache } from "./chatStore.js";
 import { getClubsNear } from "./clubs.js";
+import { callWithRetry } from "./llmRetry.js";
 
 // Activity-type detection keywords (Plan 027).
 const RUNNING_KEYWORDS = ["run", "running", "jog", "jogging", "5k", "10k", "race", "marathon"];
@@ -81,10 +84,11 @@ If no relevant upcoming events exist, reply with exactly: NO_EVENTS`;
 
 // Validate scout output before relaying to user.
 // Guards against garbled results, over-long web content, or injected instructions.
-const EVENT_MARKERS = ["📅", "📍", "🔗", "🏃"];
+// Plan 031: require BOTH a date marker (📅) and a URL marker (🔗) so we don't
+// surface event names without an actionable link.
 function isValidEventResponse(text) {
   if (!text || text.length > 400) return false;
-  return EVENT_MARKERS.some((m) => text.includes(m));
+  return text.includes("📅") && text.includes("🔗");
 }
 
 // Find upcoming events matching activity + location.
@@ -102,14 +106,14 @@ export async function findEvents(activity, location, llm, scoutModel) {
   const query = `Upcoming group ${activity} events in ${area}, Singapore`;
 
   try {
-    const completion = await llm.chat.completions.create({
+    const completion = await callWithRetry(llm, {
       model: scoutModel,
       max_tokens: 200,
       messages: [
         { role: "system", content: SCOUT_SYSTEM },
         { role: "user", content: query },
       ],
-    });
+    }, { label: "event_scout" });
     const text = completion.choices[0]?.message?.content?.trim() ?? "";
     if (!text || text.startsWith("NO_EVENTS")) return null;
     if (!isValidEventResponse(text)) return null;

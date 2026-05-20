@@ -28,6 +28,11 @@ crons = ["*/15 * * * *"]
 [vars]
 OPENROUTER_MODEL = "nvidia/nemotron-3-nano-30b-a3b:free"
 ALLOWED_USER_IDS = ""  # comma-separated; leave blank for open access during dev
+# Safety Layer 2 + check-in classifier model (Plan 030). Leave blank to share
+# the coaching model. Set to a paid model before external pilot — PRD §5.7
+# requires ≥7B parameters, strong instruction-following, low refusal rate on
+# benign safety-adjacent text.
+# SAFETY_MODEL = ""
 
 # Structured logs visible in dashboard and via `wrangler tail`. (Plan 015)
 [observability]
