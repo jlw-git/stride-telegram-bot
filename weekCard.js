@@ -6,6 +6,10 @@ const ONBOARD_RE = /ONBOARD_COMPLETE:\s*(\{[\s\S]*?\})/;
 // Incremental onboarding save markers (plan 021 / onboarding fix).
 const ONBOARD_NAME_RE = /^ONBOARD_NAME:[ \t]*([^\n]+)\n?/m;
 const ONBOARD_LOCATION_RE = /^ONBOARD_LOCATION:[ \t]*([^\n]+)\n?/m;
+// Motivation marker (behavioural-science refinement) — captured at end of
+// onboarding so benefit personalization in Stage 3 has structured input
+// rather than fishing through MEMORY.md.
+const ONBOARD_MOTIVATION_RE = /^ONBOARD_MOTIVATION:[ \t]*([^\n]+)\n?/m;
 // `[BTN: ...]` markers (plan 013 / DT16) for inline-keyboard quick replies.
 // BTN_EXTRACT_RE: finds all [BTN: ...] occurrences anywhere in text.
 // BTN_STRIP_RE: removes entire lines that consist only of BTN markers.
@@ -14,13 +18,14 @@ const BTN_EXTRACT_RE = /\[BTN:\s*([^\]]+)\]/g;
 const BTN_STRIP_RE = /^[ \t]*(?:\[BTN:[^\]]*\][ \t]*)+\r?\n?/gm;
 const BUTTON_LABEL_MAX = 30;
 // `[TTM: Stage]` markers (plan 018) — stripped from visible reply, written to USER.md.
-const TTM_RE = /^\[TTM:\s*(Contemplation|Preparation|Action|Maintenance)\s*\]\s*$/m;
+const TTM_RE = /^\[TTM:\s*(Precontemplation|Contemplation|Preparation|Action|Maintenance)\s*\]\s*$/m;
 
 export function extract(text) {
   const cardMatch = text.match(JSON_BLOCK_RE);
   const onboardMatch = text.match(ONBOARD_RE);
   const onboardNameMatch = text.match(ONBOARD_NAME_RE);
   const onboardLocationMatch = text.match(ONBOARD_LOCATION_RE);
+  const onboardMotivationMatch = text.match(ONBOARD_MOTIVATION_RE);
   const ttmMatch = text.match(TTM_RE);
 
   let card = null;
@@ -35,6 +40,7 @@ export function extract(text) {
 
   const onboardName = onboardNameMatch ? onboardNameMatch[1].trim() : null;
   const onboardLocation = onboardLocationMatch ? onboardLocationMatch[1].trim() : null;
+  const onboardMotivation = onboardMotivationMatch ? onboardMotivationMatch[1].trim() : null;
   const ttmStage = ttmMatch ? ttmMatch[1] : null;
 
   const buttons = [];
@@ -52,12 +58,13 @@ export function extract(text) {
     .replace(ONBOARD_RE, "")
     .replace(ONBOARD_NAME_RE, "")
     .replace(ONBOARD_LOCATION_RE, "")
+    .replace(ONBOARD_MOTIVATION_RE, "")
     .replace(TTM_RE, "")
     .replace(BTN_STRIP_RE, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-  return { card, onboard, onboardName, onboardLocation, buttons, ttmStage, cleaned };
+  return { card, onboard, onboardName, onboardLocation, onboardMotivation, buttons, ttmStage, cleaned };
 }
 
 export function formatCard(card) {

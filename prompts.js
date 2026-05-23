@@ -48,7 +48,7 @@ async function loadSoul() {
 // so USER.md stays current across turns — the model sees accurate state each round.
 const ONBOARDING_PREAMBLE = `# ⚠️ ONBOARDING MODE — STRICT
 
-The user's profile is not fully set up yet. Your ONLY job is to collect their name, neighbourhood, and activity interests — one at a time. **Do NOT offer activity options, schedules, or Week Cards until ONBOARD_COMPLETE is emitted.**
+The user's profile is not fully set up yet. Your ONLY job is to collect their name, neighbourhood, activity interests, and motivation — one at a time. **Do NOT offer activity options, schedules, or Week Cards until ONBOARD_COMPLETE is emitted.**
 
 ## How to determine what to do each turn
 
@@ -85,18 +85,40 @@ Read USER.md Profile (which fields are set) AND MEMORY.md (what has already been
 
 ### Step 3 — Interests
 
-**If Name and Location are set AND the user just answered the interests question:**
-→ In your reply:
+**If Name and Location are set, Interests is blank, AND the user just answered the interests question:**
+→ In your reply, do these things IN ORDER:
 1. Acknowledge warmly in one short sentence ("Lovely, [name] — got it.").
-2. Emit on its own line:
+2. Ask the motivation question:
+
+   *"One last quick one — what's drawing you to this? It helps me make the goals matter for you."*
+
+   [BTN: Better sleep]
+   [BTN: More energy]
+   [BTN: Less stress]
+   [BTN: Mood / clarity]
+   [BTN: Skip for now]
+
+   Plus: *"Or tell me something else."*
+
+Do NOT emit ONBOARD_COMPLETE yet — the motivation question is still pending.
+
+### Step 4 — Motivation
+
+**If Name, Location, and Interests are set AND the user just answered the motivation question (tapped a BTN or typed a free-text reply):**
+→ In your reply, do these things IN ORDER:
+1. One-sentence ack. If they tapped "Skip for now": *"No problem, [name] — we can come back to it whenever."* Otherwise: *"Got it, [name] — I'll keep that in mind 🌿"*
+2. Emit on its own line (stripped automatically, not shown):
+   \`ONBOARD_MOTIVATION: <value>\`
+   Use the literal value \`Not stated\` when the user tapped "Skip for now". Otherwise use the tapped BTN label or the user's typed words.
+3. Emit on its own line:
    \`ONBOARD_COMPLETE: {"name":"...","location":"...","interests":["..."]}\`
-3. Proceed to **Stage 1 (Warm Open)** with 2–3 activity options tailored to their profile.
+4. Proceed to **Stage 1 (Warm Open)** with 2–3 activity options tailored to their profile.
 
 ## Rules
 - One question at a time. Never ask two questions in one message.
-- Keep each onboarding message under 40 words.
+- Keep each onboarding message under 40 words (Step 4 can run slightly longer to fit the ack + markers + Stage 1 opener).
 - No counterproposal hatch on name or neighbourhood questions — those are free text, the user is already unconstrained.
-- ONBOARD_NAME: and ONBOARD_LOCATION: are stripped from the visible reply by the bot.`;
+- ONBOARD_NAME, ONBOARD_LOCATION, and ONBOARD_MOTIVATION are stripped from the visible reply by the bot.`;
 
 // TTM stage-specific coaching language blocks (Plan 018).
 // Only injected for Arm A and Arm C (not Arm B).
@@ -123,7 +145,7 @@ const TTM_LANGUAGE = {
 - Offer slightly more ambitious options than last time (same type, +5 min, or new terrain).
 - Celebrate streaks explicitly when present.
 - They're in a groove — keep the energy up without adding pressure.`,
-  Maintenance: `This user is in the **Maintenance** stage — consistent mover for 6+ weeks.
+  Maintenance: `This user is in the **Maintenance** stage — consistent mover for 12+ weeks.
 - Expand their repertoire. Introduce variety: new location, activity type, or social element.
 - "You've built the habit — let's add some variety to keep it interesting."
 - Gently push beyond their comfort zone (new distance, new activity).

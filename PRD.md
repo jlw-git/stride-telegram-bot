@@ -110,15 +110,16 @@ Analytics instrumentation is deferred (see §6 Roadmap). Metrics measured manual
 
 ## 3. User Profile
 
-Stride builds a per-user profile from Stage 0 onboarding (name, neighbourhood, interests). The profile lives in `sessions/<chatId>/USER.md` and feeds the system prompt on every request. There is no hardcoded test persona.
+Stride builds a per-user profile from onboarding (name, neighbourhood, interests, motivation). The profile lives in `sessions/<chatId>/USER.md` and feeds the system prompt on every request. There is no hardcoded test persona.
 
 Each user is identified by their Telegram chat ID. Profile data:
 
 - **Name** (free text)
 - **Neighbourhood** (free text — e.g. Tampines, Clementi, Woodlands)
 - **Interests** (multi-select from Walking, Yoga, Running, Swimming, Cycling, Gym + freeform)
+- **Motivation** (optional onboarding step — Better sleep / More energy / Less stress / Mood-clarity / freeform / `Not stated` if skipped). Primes benefit personalization in Stage 3 — the model checks Profile → Motivation first, then falls back to MEMORY.md.
 - **Notes** (freeform — things the user has asked Stride to remember; appended over time)
-- **TTM Stage** (`Precontemplation | Contemplation | Preparation | Action | Maintenance | Unknown`). Updated by the stage-of-change classifier after each turn. Default: `Unknown`. Machine-managed — not user-editable via `/profile`.
+- **TTM Stage** (`Precontemplation | Contemplation | Preparation | Action | Maintenance | Unknown`). Updated by the stage-of-change classifier after each turn (forward shifts from LLM text signals) and by a ledger-driven regression rule (Action / Maintenance → one stage lower after 2 consecutive non-pivoted misses, floor at Preparation — see §4 TTM regression). Default: `Unknown`. Machine-managed — not user-editable via `/profile`.
 - **Ablation Arm** (`A | B | C`). Assigned at signup, immutable. A = Full TTM-adaptive coaching. B = Static coaching (everyone treated as Action stage; TTM classifier runs silently for counterfactual logging only). C = Reactive only, no proactive nudges. Machine-managed — not user-editable.
 
 ---
@@ -142,6 +143,28 @@ When a friction signal is detected, Stride proposes one smaller achievable subst
 - If the user declines and proposes something else → D32 change-of-mind applies, accommodate cheerfully.
 - If the user declines with no counter → resume Stage 1 (full activity menu).
 - The pivot never names the original goal that was missed. It opens forward.
+
+### Confidence Ruler (behavioural-science refinement)
+
+After the Week Card + `.ics` + (optional) event suggestion are delivered, the bot sends one hardcoded follow-up: *"One quick check — how sure do you feel about this?"* with three BTN options — `Not so sure` (score 3), `Pretty sure` (score 6), `Feeling good` (score 9). Free-text replies parse via `parseConfidence`. Rationale: self-efficacy (Bandura) is the strongest individual-level predictor of behaviour change, and pre-activity confidence gives a non-text signal to act on before the goal comes due.
+
+- **Score < 6** → auto-trigger the existing pivot offer (reuses `computePivot(current_goal)` + `await_pivot_accept` machinery). Offered with a softer opener: *"Totally fine 🌿 How about this instead: ..."*.
+- **Score 6–7** → brief ack ("Good. I'll check in after.") + clear `pending_action`.
+- **Score 8–10** → brief ack ("Love that energy 🌿") + clear `pending_action`.
+- **Unparseable free-text reply** → clear `pending_action: await_confidence` and let the LLM handle the message naturally. The user is never trapped by the ruler.
+- The confidence score is persisted on the active ledger entry (`confidence` field) for retrospective Arm A/B analysis.
+- The ruler fires for all ablation arms — it's a measurement, not a coaching intervention.
+
+### TTM Stage Regression (behavioural-science refinement)
+
+LLM-emitted `[TTM: ...]` markers continue to only trigger forward stage shifts (text alone is too noisy to demote a stage). Stage **regression** is ledger-driven, fired from `updateLedgerCompletion` whenever a completion outcome is recorded as `false`:
+
+- Read the most recent decided (`completed !== null`), **non-pivoted** ledger entries, most recent first.
+- If the two most recent are both `completed: false` AND the user's current TTM stage is `Action` or `Maintenance` → regress one step (`Maintenance → Action`, `Action → Preparation`). Floor at Preparation.
+- Pivoted-false entries are excluded from the count — accepted pivots are proactive recalibrations, not true misses, and counting them would penalize honest use of the confidence ruler.
+- Contemplation and Precontemplation are sticky social-cognitive labels best driven by LLM text signals; we don't auto-regress into them.
+
+Implemented as a pure `decideRegression(stage, entries)` helper (testable via `scripts/verify-behavioural-changes.mjs`) plus a `maybeRegressTtm(chatId)` wrapper. Logs a `ttm_regression` structured event with `{ from, to, reason }`.
 
 ### Stage 0: Capacity Check
 
@@ -425,6 +448,7 @@ Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are
 - **Event scout follow-up validator tightened + verification script** — scout responses must include BOTH a date marker (📅) and a URL marker (🔗); `scripts/verify-event-scout.mjs` probes OpenRouter to pick a working web-search model before flipping `EVENT_SCOUT_MODEL` on (plan 031)
 - **Safety Layer 3 trajectory classifier** — scans the last 10 user turns once every 5 L0 turns for patterns no single message would trigger (progressive hopelessness, recurring eating-disorder themes, sustained low mood, repeated safeguarding signals); reuses SAFETY_COPY + SAFETY_MODEL + sample capture from Layers 2/030; verdicts logged as `source: "trajectory"` (plan 032)
 - **Clinician review packet** — `docs/clinician-review-packet.md` template covering Layers 1–3 (taxonomy, escalation matrix, every verbatim response copy, helpline list, Layer 3 cadence, sign-off block); `scripts/build-clinician-packet.mjs` stitches the template with an anonymized sample export (SHA-256-hashed chatId per-export-salt; date-only timestamps) into a dated artifact ready to send (plan 033)
+- **Behavioural-science refinements** — four interlocking changes grounded in TTM, SCT, and HAPA: (1) ledger-driven TTM regression (Action / Maintenance → one stage lower after 2 consecutive non-pivoted misses; pure `decideRegression` + `maybeRegressTtm`); (2) Maintenance threshold moved from 6 weeks to 12 weeks for habit-consolidation realism (Lally 2010); (3) post-Week-Card confidence ruler (3-button BTN ruler — self-efficacy signal, auto-pivot if score < 6; `confidence` persisted to ledger entry); (4) affect-coping second sentence in the Stage 2 if-then template (addresses motivation-dip lapses) + optional Motivation field at end of onboarding (Better sleep / More energy / Less stress / Mood / Skip; `writeMotivation` handles legacy-USER.md migration). Bug fixes shipped alongside: `TTM_ORDER` and `TTM_RE` were missing Precontemplation, so the model could emit the marker but it was silently dropped — now accepted and stored. Verified end-to-end via `scripts/verify-behavioural-changes.mjs` (42 in-memory + filesystem assertions).
 
 ### Planned
 

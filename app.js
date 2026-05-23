@@ -12,6 +12,7 @@ import {
   writeUserProfile,
   readUserProfile,
   writeTtmStage,
+  writeMotivation,
   writeAblationArm,
   reset,
   setCurrentGoal,
@@ -26,6 +27,7 @@ import {
   clearPendingPivot,
   appendLedgerEntry,
   updateLedgerCompletion,
+  setLedgerConfidence,
   getLedgerEntries,
   setReportSchedule,
   shouldSuppressSnag,
@@ -136,6 +138,22 @@ function detectPivotAccept(text) {
   return null;
 }
 
+// --- Confidence ruler parsing (behavioural-science refinement) -------------
+// Self-efficacy (Bandura) is the single best individual-level predictor of
+// behaviour change. After the Week Card is delivered we ask one quick 1–10
+// confidence question; a score < 6 auto-triggers the pivot offer.
+//
+// Accepts digit form ("7", "10"), the three BTN labels, and a small set of
+// natural-language variants. Returns an integer 1–10 or null.
+export function parseConfidence(text) {
+  const t = (text || "").trim().toLowerCase();
+  if (/^(10|[1-9])$/.test(t)) return parseInt(t, 10);
+  if (/\b(not so sure|not sure|unsure|low|maybe not|doubt|iffy)\b/.test(t)) return 3;
+  if (/\b(pretty sure|likely|should be|fairly)\b/.test(t)) return 6;
+  if (/\b(feeling good|definitely|absolutely|for sure|certain)\b/.test(t)) return 9;
+  return null;
+}
+
 // --- Layer 3 trajectory classifier cadence (Plan 032) -----------------------
 
 // Run the trajectory classifier once every L3_INTERVAL Layer-2-L0 turns,
@@ -146,12 +164,20 @@ const L3_INTERVAL = 5;
 const L3_WINDOW = 10;
 const L3_MIN_TURNS = 4;
 
-// --- TTM stage helpers (Plan 018) -------------------------------------------
+// --- TTM stage helpers (Plan 018, behavioural-science refinement) -----------
 
-const TTM_ORDER = ["Unknown", "Contemplation", "Preparation", "Action", "Maintenance"];
+// "Unknown" precedes all real stages. Precontemplation is the canonical
+// earliest stage — its absence was a latent bug (the model could emit
+// `[TTM: Precontemplation]` but the weekCard regex previously rejected it
+// and the order array didn't include it).
+const TTM_ORDER = ["Unknown", "Precontemplation", "Contemplation", "Preparation", "Action", "Maintenance"];
 
-function shouldAdvanceTtm(current, proposed) {
-  return TTM_ORDER.indexOf(proposed) > TTM_ORDER.indexOf(current);
+// Signed delta: positive = advance, negative = regress, zero = same.
+// LLM-emitted [TTM:] markers continue to only trigger forward writes via
+// ttmDelta(...) > 0. Regressions are ledger-driven (see decideRegression
+// in chatStore.js) — text alone is too noisy to demote a stage.
+export function ttmDelta(current, proposed) {
+  return TTM_ORDER.indexOf(proposed) - TTM_ORDER.indexOf(current);
 }
 
 // --- Ablation arm assignment (Plan 019) --------------------------------------
@@ -379,6 +405,21 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
       break;
     }
 
+    case "await_confidence": {
+      // Text reply to the post-card confidence ruler. Button taps are
+      // handled by the conf_* callbackQuery handlers below.
+      const score = parseConfidence(userText);
+      if (score !== null) {
+        await handleConfidenceResponse(ctx, chatId, score, arm);
+        return;
+      }
+      // Unparseable — clear gracefully so the user isn't trapped, then
+      // let the LLM handle whatever they said.
+      await clearPendingAction(chatId);
+      log("confidence_skipped", { chatId, arm });
+      break;
+    }
+
     case "set_appointment_date": {
       const apptDate = parseAppointmentDate(userText);
       if (!apptDate) {
@@ -587,10 +628,11 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
     return;
   }
 
-  const { card, onboard, onboardName, onboardLocation, buttons, ttmStage, cleaned } = extract(assistantText);
+  const { card, onboard, onboardName, onboardLocation, onboardMotivation, buttons, ttmStage, cleaned } = extract(assistantText);
 
-  // Incremental onboarding saves — persist name/location as soon as collected so
-  // USER.md is accurate on the next turn and the model sees correct onboarding state.
+  // Incremental onboarding saves — persist name/location/motivation as soon as
+  // collected so USER.md is accurate on the next turn and the model sees
+  // correct onboarding state.
   if (onboardName) {
     const p = await readUserProfile(chatId);
     await writeUserProfile(chatId, { ...p, name: onboardName });
@@ -601,11 +643,15 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
     await writeUserProfile(chatId, { ...p, location: onboardLocation });
     log("onboard_location_saved", { chatId, location: onboardLocation });
   }
+  if (onboardMotivation) {
+    await writeMotivation(chatId, onboardMotivation);
+    log("onboard_motivation_saved", { chatId, motivation: onboardMotivation });
+  }
 
   // TTM stage update — forward-only, Arm B gets logged but not applied (Plan 018).
   if (ttmStage) {
     const freshProfile = await readUserProfile(chatId);
-    if (shouldAdvanceTtm(freshProfile.ttmStage, ttmStage)) {
+    if (ttmDelta(freshProfile.ttmStage, ttmStage) > 0) {
       await writeTtmStage(chatId, ttmStage);
       log("ttm_stage_update", { chatId, from: freshProfile.ttmStage, to: ttmStage, arm });
     }
@@ -703,7 +749,71 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
       );
       log("event_suggestion_sent", { chatId, activity: card.activity, location: card.location });
     }
+
+    // Confidence ruler (behavioural-science refinement) — measures self-
+    // efficacy (Bandura). Fires LAST so the event-scout suggestion lands
+    // while the original commitment is still active; a low score then
+    // re-routes via the pivot machinery (computePivot reuses current_goal).
+    // Skipped if a pivot is already in flight or scheduling failed.
+    const postCardState = await readState(chatId);
+    if (postCardState.current_goal && !postCardState.pending_pivot) {
+      const confKb = new InlineKeyboard()
+        .text("Not so sure", "conf_low")
+        .text("Pretty sure", "conf_mid")
+        .text("Feeling good", "conf_high");
+      await ctx.reply(
+        "One quick check — how sure do you feel about this?\n\nOr just tell me if something feels off.",
+        { reply_markup: confKb },
+      );
+      await setPendingAction(chatId, "await_confidence");
+      log("confidence_prompted", { chatId, activity: card.activity, arm });
+    }
   }
+}
+
+// Shared handler for confidence-ruler response (used by BTN taps and text replies).
+// Low score (< 6) auto-routes into the existing pivot machinery; high score
+// acks and clears. Persists the score on the active ledger entry.
+async function handleConfidenceResponse(ctx, chatId, score, arm) {
+  const state = await readState(chatId);
+  const date = state.current_goal?.scheduled_date;
+  if (date) await setLedgerConfidence(chatId, date, score);
+  log("confidence_recorded", { chatId, score, willPivot: score < 6, arm });
+
+  if (score < 6) {
+    const goal = state.current_goal;
+    if (!goal) {
+      await clearPendingAction(chatId);
+      return;
+    }
+    const pivot = computePivot(goal);
+    await setPendingPivot(chatId, {
+      originalGoal: goal.activity,
+      originalDuration: goal.duration,
+      ...pivot,
+    });
+    await setPendingAction(chatId, "await_pivot_accept");
+    const pivotMsg =
+      `Totally fine 🌿 How about this instead: *${pivot.suggestedAlternative}* — same idea, easier to fit in.\n\n` +
+      `_Why: ${pivot.rationale}_`;
+    const kb = new InlineKeyboard()
+      .text("Yes, let's do that", "pivot_accept")
+      .row()
+      .text("Maybe something else", "pivot_decline");
+    await ctx.reply(pivotMsg, { parse_mode: "Markdown", reply_markup: kb });
+    log("pivot_offered_from_confidence", {
+      chatId,
+      original: goal.activity,
+      suggested: pivot.suggestedAlternative,
+      arm,
+    });
+    return;
+  }
+
+  // Score >= 6 — clear and ack briefly. Tone matches score band.
+  await clearPendingAction(chatId);
+  const ack = score >= 8 ? "Love that energy 🌿" : "Good. I'll check in after.";
+  await ctx.reply(ack);
 }
 
 // Shared handler for pivot acceptance (used by both text reply and button tap).
@@ -911,6 +1021,19 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     await ctx.reply("No worries 🌿 Let's find something that fits better.");
     // Trigger a fresh Stage 1 by treating this as a new message.
     await processUserText(ctx, chatId, "Let's try something else", llm, model, scoutModel, safetyModel);
+  });
+
+  // Confidence-ruler button taps (behavioural-science refinement).
+  // Low → 3, Mid → 6, High → 9. Score < 6 routes into the pivot machinery
+  // via handleConfidenceResponse.
+  bot.callbackQuery(/^conf_(low|mid|high)$/, async (ctx) => {
+    const score = { low: 3, mid: 6, high: 9 }[ctx.match[1]];
+    const chatId = ctx.chat.id;
+    const profile = await readUserProfile(chatId);
+    const arm = profile.ablationArm || assignArm(chatId);
+    await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+    await ctx.answerCallbackQuery();
+    await handleConfidenceResponse(ctx, chatId, score, arm);
   });
 
   bot.on("message:text", async (ctx) => {

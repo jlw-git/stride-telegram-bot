@@ -16,6 +16,7 @@ const USER_TEMPLATE = `# USER.md
 - Name:
 - Location:
 - Interests:
+- Motivation:
 - TTM Stage: Unknown
 - Ablation Arm:
 
@@ -145,6 +146,7 @@ export async function writeUserProfile(chatId, profile) {
     `- Name: ${profile.name || ""}`,
     `- Location: ${profile.location || ""}`,
     `- Interests: ${interests}`,
+    `- Motivation: ${profile.motivation || ""}`,
     `- TTM Stage: ${profile.ttmStage || "Unknown"}`,
     `- Ablation Arm: ${profile.ablationArm || ""}`,
   ].join("\n");
@@ -174,6 +176,7 @@ export async function readUserProfile(chatId) {
     name: pick("Name"),
     location: pick("Location"),
     interests,
+    motivation: pick("Motivation"),
     ttmStage: pick("TTM Stage") || "Unknown",
     ablationArm: pick("Ablation Arm") || "",
   };
@@ -187,6 +190,26 @@ export async function writeTtmStage(chatId, stage) {
     /- TTM Stage:[ \t]*.*/,
     `- TTM Stage: ${stage}`,
   );
+  await s.write(userKey(chatId), updated);
+}
+
+// Surgical patch for the Motivation field. Unlike writeTtmStage / writeAblationArm,
+// this helper handles the migration case: existing users' USER.md files predate
+// this field and have no `- Motivation:` line. A naive regex-replace would
+// silently no-op and lose the value. We replace if present, otherwise insert
+// the line after Interests (the immediately preceding Profile field).
+export async function writeMotivation(chatId, value) {
+  const s = storage();
+  const current = (await s.read(userKey(chatId))) ?? USER_TEMPLATE;
+  let updated;
+  if (/- Motivation:[ \t]*.*/.test(current)) {
+    updated = current.replace(/- Motivation:[ \t]*.*/, `- Motivation: ${value}`);
+  } else {
+    updated = current.replace(
+      /(- Interests:[^\n]*)/,
+      `$1\n- Motivation: ${value}`,
+    );
+  }
   await s.write(userKey(chatId), updated);
 }
 
@@ -231,6 +254,9 @@ export async function appendLedgerEntry(chatId, entry) {
 
 // Update the completion outcome for a specific date's entry.
 // Uses findLastIndex so repeated same-day entries resolve to the most recent.
+// After persisting, fires ledger-driven TTM regression check (behavioural-
+// science refinement) — but only on completed:false outcomes, since
+// completions don't move the regression needle.
 export async function updateLedgerCompletion(chatId, date, completed) {
   const s = storage();
   const raw = await s.read(ledgerKey(chatId));
@@ -242,6 +268,79 @@ export async function updateLedgerCompletion(chatId, date, completed) {
   }
   if (idx === -1) return;
   entries[idx].completed = completed;
+  await s.write(ledgerKey(chatId), JSON.stringify(entries, null, 2));
+
+  if (completed === false) {
+    await maybeRegressTtm(chatId);
+  }
+}
+
+// --- TTM regression (behavioural-science refinement) ------------------------
+//
+// Pure decision helper — takes already-loaded state, returns the new stage
+// (or null for no change). Unit-testable via scripts/verify-behavioural-
+// changes.mjs without storage I/O.
+//
+// Rules:
+//   - Only regress from Action or Maintenance. Floor at Preparation —
+//     Contemplation / Precontemplation are sticky social-cognitive labels
+//     best driven by LLM text signals, not by miss counts.
+//   - Need the 2 most recent decided (completed !== null) non-pivoted
+//     entries to both be `completed: false`. Pivots are proactive
+//     recalibrations, not true misses — counting them would penalise
+//     honest use of the confidence ruler.
+//   - Entries with completed:null are skipped over (open goals), not
+//     treated as misses.
+const REGRESSION_TARGETS = {
+  Maintenance: "Action",
+  Action: "Preparation",
+};
+
+export function decideRegression(currentStage, entries) {
+  if (!REGRESSION_TARGETS[currentStage]) return null;
+  // entries are expected most-recent-first; filter to non-null, non-pivoted.
+  const relevant = entries.filter(
+    (e) => e.completed !== null && e.completed !== undefined && !e.pivoted,
+  );
+  if (relevant.length < 2) return null;
+  if (relevant[0].completed === false && relevant[1].completed === false) {
+    return REGRESSION_TARGETS[currentStage];
+  }
+  return null;
+}
+
+export async function maybeRegressTtm(chatId) {
+  const profile = await readUserProfile(chatId);
+  const entries = await getLedgerEntries(chatId, 60); // already most-recent-first
+  const newStage = decideRegression(profile.ttmStage, entries);
+  if (newStage && newStage !== profile.ttmStage) {
+    await writeTtmStage(chatId, newStage);
+    console.log(JSON.stringify({
+      ts: new Date().toISOString(),
+      event: "ttm_regression",
+      chatId,
+      from: profile.ttmStage,
+      to: newStage,
+      reason: "consecutive_misses_2",
+    }));
+  }
+}
+
+// Attach a confidence score (1–10) to a specific date's ledger entry.
+// Called after the user responds to the post-Week-Card confidence ruler.
+// Behavioural-science refinement: subjective self-efficacy at goal-set time
+// is a non-text signal for retrospective Arm A/B analysis.
+export async function setLedgerConfidence(chatId, date, score) {
+  const s = storage();
+  const raw = await s.read(ledgerKey(chatId));
+  if (!raw) return;
+  const entries = JSON.parse(raw);
+  let idx = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].date === date) { idx = i; break; }
+  }
+  if (idx === -1) return;
+  entries[idx].confidence = score;
   await s.write(ledgerKey(chatId), JSON.stringify(entries, null, 2));
 }
 
