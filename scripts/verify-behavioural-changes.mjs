@@ -17,6 +17,7 @@ import { ttmDelta, parseConfidence } from "../app.js";
 import { extract } from "../weekCard.js";
 import { setStorage } from "../storage.js";
 import { fsStorage } from "../fsStorage.js";
+import { safetyResponse, SAFETY_FALLBACK_COPY } from "../safetyClassifier.js";
 
 // Initialize the storage backend so chatStore I/O works in this script.
 setStorage(fsStorage);
@@ -242,6 +243,18 @@ try {
     (final.match(/- Motivation:/g) || []).length,
     1,
   );
+// ---- Plan 035: safety taxonomy / copy-map coverage ----------------------
+console.log("\nsafetyResponse — copy-map coverage (Plan 035):");
+for (const cat of [1, 2, 3, 4, 5, 6, 7]) {
+  check(`category ${cat} has SAFETY_COPY entry`, typeof safetyResponse(cat), "string");
+}
+check(
+  "SAFETY_FALLBACK_COPY is defined and non-empty",
+  typeof SAFETY_FALLBACK_COPY === "string" && SAFETY_FALLBACK_COPY.length > 0,
+  true,
+);
+check("safetyResponse(999) returns null (unknown category)", safetyResponse(999), null);
+
 } finally {
   // Cleanup tmp chat dir — remove the file AND its parent dir.
   try { await storage().delete(userKey); } catch { /* ignore */ }

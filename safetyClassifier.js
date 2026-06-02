@@ -118,6 +118,17 @@ export function safetyResponse(category) {
   return SAFETY_COPY[category] ?? null;
 }
 
+// Fail-closed fallback used when the classifier returns a non-L0 verdict for a
+// category that has no SAFETY_COPY entry. Deliberately over-escalates (always
+// crisis lines) — under-escalation in safety code is worse than annoying UX.
+// Emission of this copy is paired with a `safety_copy_missing` log event so
+// drift between the classifier taxonomy and the copy map is visible.
+export const SAFETY_FALLBACK_COPY =
+  "What you're sharing matters 🌿 If anything feels heavy, please reach out — you don't have to carry it alone.\n\n" +
+  "*Samaritans of Singapore* — call 1767 or WhatsApp 9151 1767 (24/7)\n" +
+  "*mindline* — call 1771\n\n" +
+  "I'm here when you're ready.";
+
 // --- Check-in completion classifier (Plan 025) --------------------------------
 // Secondary LLM pass for ambiguous post-activity check-in replies.
 // Fires only when the regex fast-path (detectCompletion in app.js) returns null.
