@@ -1,6 +1,10 @@
 # Stride — Telegram Bot
 
+[![tests](https://github.com/jlw-git/stride-telegram-bot/actions/workflows/test.yml/badge.svg)](https://github.com/jlw-git/stride-telegram-bot/actions/workflows/test.yml)
+
 Telegram-native version of [Stride](../stride-prototype), the AI health coach for Singapore residents.
+
+Run the offline verification suites with `npm test` (9 suites, 215 assertions; also run in CI on every push and PR).
 
 ## Setup
 
