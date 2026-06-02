@@ -36,8 +36,9 @@ append the narrative as a follow-up message at the two canonical deliveries — 
 `/report` command ([`app.js`](../app.js)) and the scheduler auto-report
 ([`scheduler.js`](../scheduler.js)). `report.js` is **not modified**.
 
-Out of scope: embedding the narrative inside the PDF, and the conversational
-GP-intent inline path (same `maybeReportNarrative` helper — trivial follow-up).
+Out of scope: embedding the narrative inside the PDF. (The conversational
+GP-intent inline path now also sends the narrative — completed alongside
+Plans 042/043 via the request `features` object.)
 
 ## Files
 

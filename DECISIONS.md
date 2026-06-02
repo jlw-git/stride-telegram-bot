@@ -827,6 +827,28 @@ Concretely:
 
 **Verification:** `scripts/verify-report-narrative.mjs` — 20 assertions (stat counts, completionRate-null-when-undecided, streak, pivots; fallback branches; compose/maybe with a mock LLM incl. off→null and no-model→deterministic fallback). All six other suites green.
 
-**Out of scope:** embedding the narrative inside the PDF, and the conversational GP-intent inline path (same helper — trivial follow-up).
+**Out of scope:** embedding the narrative inside the PDF, and the conversational GP-intent inline path (same helper — trivial follow-up; since completed alongside DT31/DT32).
+
+---
+
+### DT31: Memory retrieval (Plan 042, agentic F4b)
+
+**Context:** F4 (DT29) distils durable facts into Notes, but the rich detail of past conversations still rots in `memory/YYYY-MM-DD.md` archives nothing re-reads — so a named place or route scrolls out of the ~20-exchange window and is forgotten.
+
+**Decision:** Lexical retrieval over the archives. The storage interface gains a `list(prefix)` primitive (`fsStorage` readdir, `kvStorage` `kv.list`); `chatStore.readArchives` returns `[{date, text}]`. New `memoryRetrieval.js` (pure): `tokenize` (stopword-filtered), `splitExchanges`, `scoreExchange` (term overlap), `retrieveRelevant` (top-K above a min score), `formatRetrievalBlock`. `buildSystemPrompt(chatId, { userText, retrieval })` injects a "Relevant past moments" block just above MEMORY when `MEMORY_RETRIEVAL` is on and a `userText` is present. Best-effort — a miss is simply no extra context. Embeddings/semantic search and cross-chat retrieval are deferred.
+
+**Verification:** `scripts/verify-memory-retrieval.mjs` — 18 assertions, incl. a storage-backed end-to-end (`storage.list → readArchives → buildSystemPrompt` injects only when on + matching, and never when off / empty query / no overlap). All other suites green.
+
+---
+
+### DT32: Conversation eval agent (Plan 043, agentic F6b)
+
+**Context:** No automated way to check that a conversation follows the behavioural rubric (3B flow, word limits, no leaked markers, safety copy when warranted) — it was eyeballed.
+
+**Decision:** New `evalRubric.js` dev tool: `parseTranscript` (MEMORY.md format → `[{role,text}]`), `gradeTranscript` (deterministic checks — `word_limit`, `no_leaked_markers`, `engagement`, `safety_floor` via the crisis filter + helpline copy), and optional `judgeTranscript` (LLM tone score, fail-safe fallback). CLI `scripts/eval-conversations.mjs`. **Dev-time only** — never wired into the live path (DT24: the safe place to be agentic).
+
+**Verification:** `scripts/verify-eval-rubric.mjs` — 18 assertions (transcript parsing incl. multi-line cleanup; each rubric check pass+fail incl. safety floor; judge fallback on non-JSON / throw / no-model). All other suites green.
+
+**Phase 4 complete:** F1–F6 plus all deferred sub-items (F4b, F6b, conversational-narrative) are shipped. Nine offline suites, 215 assertions; eight feature flags, all off by default.
 
 **Outcome:** `scrapeRunning.js`, `clubs.js` added. `chatStore.js` extended with `readRunningCache`/`writeRunningCache`. `scheduler.js` extended with `maybeScrapeRunningEvents`. `eventScout.js` updated to route running/walking activities to cache. Plan 027.

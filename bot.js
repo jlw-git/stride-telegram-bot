@@ -20,6 +20,7 @@ const {
   WEEKLY_PLANNER,
   MEMORY_AGENT,
   REPORT_NARRATIVE,
+  MEMORY_RETRIEVAL,
 } = process.env;
 
 if (!TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN missing in .env");
@@ -45,6 +46,9 @@ const MEMORY_AGENT_ON = MEMORY_AGENT === "on";
 // Narrative GP report agent (Plan 041). Off by default — adds a plain-English
 // clinical summary alongside the PDF report.
 const REPORT_NARRATIVE_ON = REPORT_NARRATIVE === "on";
+// Memory retrieval (Plan 042). Off by default — injects the most relevant past
+// exchange into the prompt for the current message.
+const MEMORY_RETRIEVAL_ON = MEMORY_RETRIEVAL === "on";
 
 const allowList = ALLOWED_USER_IDS
   ? new Set(ALLOWED_USER_IDS.split(",").map((s) => s.trim()).filter(Boolean))
@@ -62,7 +66,7 @@ const llm = new OpenAI({
 });
 
 const bot = new Bot(TELEGRAM_BOT_TOKEN);
-registerHandlers(bot, llm, MODEL, allowList, SCOUT_MODEL, SAFETY_MODEL_RESOLVED, COACH_TOOLCALLS_ON, REPORT_NARRATIVE_ON);
+registerHandlers(bot, llm, MODEL, allowList, SCOUT_MODEL, SAFETY_MODEL_RESOLVED, COACH_TOOLCALLS_ON, REPORT_NARRATIVE_ON, MEMORY_RETRIEVAL_ON);
 
 bot.start();
 console.log(

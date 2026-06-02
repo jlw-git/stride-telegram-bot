@@ -11,7 +11,8 @@
 //   (b) read from disk at request time — used in local dev so edits to the
 //       .md files are picked up without a rebuild.
 
-import { readUser, readMemoryForPrompt, readUserProfile, isNewUser, getLedgerSummary } from "./chatStore.js";
+import { readUser, readMemoryForPrompt, readUserProfile, isNewUser, getLedgerSummary, readArchives } from "./chatStore.js";
+import { retrieveRelevant, formatRetrievalBlock } from "./memoryRetrieval.js";
 
 const SEPARATOR = "\n\n---\n\n";
 
@@ -211,7 +212,7 @@ export function getTimeContext() {
   return { todayDay: days[now.getDay()], timeOfDay };
 }
 
-export async function buildSystemPrompt(chatId, { toolMode = false } = {}) {
+export async function buildSystemPrompt(chatId, { toolMode = false, userText = "", retrieval = false } = {}) {
   const { todayDay, timeOfDay } = getTimeContext();
   const [agents, soul, user, memory, newUser, profile, ledger] = await Promise.all([
     loadAgents(),
@@ -243,6 +244,16 @@ export async function buildSystemPrompt(chatId, { toolMode = false } = {}) {
   // Activity history summary — omitted when no ledger entries exist. (Plan 016)
   if (ledger) {
     sections.push(formatLedgerSummary(ledger));
+  }
+
+  // Memory retrieval (Plan 042) — surface the most relevant past exchange(s) for
+  // this message. Best-effort: any failure just means no extra context.
+  if (retrieval && userText) {
+    try {
+      const snippets = retrieveRelevant(userText, await readArchives(chatId));
+      const block = formatRetrievalBlock(snippets);
+      if (block) sections.push(block);
+    } catch { /* retrieval is best-effort */ }
   }
 
   sections.push(memory || "# MEMORY.md\n\n(no prior conversation in this chat)");

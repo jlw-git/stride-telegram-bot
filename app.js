@@ -324,13 +324,13 @@ async function withChatLock(chatId, fn) {
 
 // Core message-processing pipeline. Called by both bot.on("message:text")
 // (typed input) and the pick:* callback handler (button taps). (Plan 013)
-export async function processUserText(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode) {
+export async function processUserText(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode, features = {}) {
   return withChatLock(chatId, () =>
-    processUserTextInner(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode),
+    processUserTextInner(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode, features),
   );
 }
 
-async function processUserTextInner(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode) {
+async function processUserTextInner(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode, features = {}) {
   await ensureChat(chatId);
   await rolloverIfNewDay(chatId);
   // Update last-active stamp BEFORE the LLM call so the weekly-nudge
@@ -497,6 +497,11 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
           new InputFile(pdfBytes, `stride-report-${yyyy}-${mm}.pdf`),
           { caption: "Your Behavioral Activity Report 🌿 Share this at your Healthier SG check-in." },
         );
+        // Narrative GP summary (Plan 041) — also on the conversational path.
+        const narrative = await maybeReportNarrative(llm, model, profile, gpEntries, features.reportNarrative);
+        if (narrative) {
+          await ctx.reply(`📝 *Summary for your GP*\n\n${narrative}`, { parse_mode: "Markdown" });
+        }
         log("report_conversational", { chatId, entries: gpEntries.length, arm });
       } catch (err) {
         console.error("Conversational report error:", err);
@@ -627,7 +632,7 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
   let assistantText = "";
   let coachMessage = null;
   try {
-    const system = await buildSystemPrompt(chatId, { toolMode });
+    const system = await buildSystemPrompt(chatId, { toolMode, userText, retrieval: features.retrieval });
     const params = {
       model,
       // 4096 leaves headroom for reasoning models that consume tokens "thinking"
@@ -928,7 +933,9 @@ async function handlePivotAccepted(ctx, chatId, arm, state) {
 // Wire all command, callback, and message handlers onto a freshly-created Bot.
 // llm + model are passed in so both local and Workers entrypoints can pick
 // their own (different env-var sources, different secret stores).
-export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyModel, toolMode, reportNarrativeOn) {
+export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyModel, toolMode, reportNarrativeOn, retrievalOn) {
+  // Per-request feature flags bundled once and threaded into processUserText.
+  const features = { reportNarrative: !!reportNarrativeOn, retrieval: !!retrievalOn };
   bot.use(async (ctx, next) => {
     if (!allowList) return next();
     const id = String(ctx.from?.id ?? "");
@@ -1095,7 +1102,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     await ctx.answerCallbackQuery();
     await ctx.reply("No worries 🌿 Let's find something that fits better.");
     // Trigger a fresh Stage 1 by treating this as a new message.
-    await processUserText(ctx, chatId, "Let's try something else", llm, model, scoutModel, safetyModel, toolMode);
+    await processUserText(ctx, chatId, "Let's try something else", llm, model, scoutModel, safetyModel, toolMode, features);
   });
 
   // Confidence-ruler button taps (behavioural-science refinement).
@@ -1112,7 +1119,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
   });
 
   bot.on("message:text", async (ctx) => {
-    await processUserText(ctx, ctx.chat.id, ctx.message.text, llm, model, scoutModel, safetyModel, toolMode);
+    await processUserText(ctx, ctx.chat.id, ctx.message.text, llm, model, scoutModel, safetyModel, toolMode, features);
   });
 
   // Inline-keyboard quick-reply taps. (Plan 013 / DT16)
@@ -1128,7 +1135,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
     await ctx.answerCallbackQuery();
     await ctx.reply(`✓ ${choice}`);
-    await processUserText(ctx, chatId, choice, llm, model, scoutModel, safetyModel, toolMode);
+    await processUserText(ctx, chatId, choice, llm, model, scoutModel, safetyModel, toolMode, features);
   });
 
   bot.catch((err) => console.error("Bot error:", err));

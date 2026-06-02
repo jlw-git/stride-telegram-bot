@@ -104,12 +104,20 @@ table kept as ground truth and the prose human-reviewable before send. → *plan
 |---|---|---|---|---|
 | F1 | Tool-calling refactor *(foundation)* | 1 | `plans/036-tool-calling-refactor.md` | ✅ Built & verified |
 | F2 | Agentic event scout | 1 | `plans/037-agentic-event-scout.md` | ✅ Built & verified |
-| F6 | Offline safety-review agent (eval agent = F6b, deferred) | 1 (parallel) | `plans/039-safety-review-agent.md` | ✅ Built & verified |
+| F6 | Offline safety-review agent | 1 (parallel) | `plans/039-safety-review-agent.md` | ✅ Built & verified |
 | F3 | Proactive weekly planner | 2 | `plans/038-proactive-weekly-planner.md` | ✅ Built & verified (ablation-gated) |
-| F4 | Long-term memory agent (retrieval = F4b, deferred) | 2 | `plans/040-memory-agent.md` | ✅ Built & verified |
+| F4 | Long-term memory agent | 2 | `plans/040-memory-agent.md` | ✅ Built & verified |
 | F5 | Narrative GP report agent | 2 | `plans/041-report-narrative-agent.md` | ✅ Built & verified |
+| F4b | Memory retrieval (lexical, over archives) | 2 | `plans/042-memory-retrieval.md` | ✅ Built & verified |
+| F6b | Conversation eval agent (dev-time grader) | 1 (parallel) | `plans/043-eval-agent.md` | ✅ Built & verified |
 
 Legend: ⬜ not started · 📝 planned · 🚧 in progress · ✅ shipped.
+
+**Phase 4 is complete** — F1–F6 plus the deferred sub-items (F4b, F6b, and the
+conversational-path GP narrative). Nine offline verification suites (215
+assertions); eight feature flags, all off by default. Remaining ideas
+(embedding-based retrieval, synthetic-conversation generation + auto prompt-edit
+proposals) are future work, not part of this roadmap.
 
 **Deploy note (F1):** tool mode requires a tool-capable model. The default
 `nvidia/nemotron-3-nano-30b-a3b:free` does not usably emit tool calls; verified

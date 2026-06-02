@@ -94,6 +94,21 @@ export async function readMemory(chatId) {
   return (await storage().read(memoryKey(chatId))) ?? "";
 }
 
+// Read this chat's archived daily logs (Plan 042). Returns [{ date, text }]
+// newest-first. Empty when the backend has no list() or no archives.
+export async function readArchives(chatId) {
+  const s = storage();
+  if (typeof s.list !== "function") return [];
+  const keys = await s.list(`${chatId}/memory/`);
+  const out = [];
+  for (const key of keys) {
+    const text = await s.read(key);
+    if (text) out.push({ date: key.match(/(\d{4}-\d{2}-\d{2})\.md$/)?.[1] || null, text });
+  }
+  out.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  return out;
+}
+
 const DEFAULT_MAX_EXCHANGES = 20;
 
 export function truncateMemoryForPrompt(text, maxExchanges = DEFAULT_MAX_EXCHANGES) {

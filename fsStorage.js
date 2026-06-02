@@ -36,4 +36,13 @@ export const fsStorage = {
       .filter((e) => e.isDirectory() && /^-?\d+$/.test(e.name))
       .map((e) => e.name);
   },
+
+  // List bare keys for the files directly under a dir-like prefix, e.g.
+  // "<chatId>/memory/" → ["<chatId>/memory/2026-05-01.md", ...]. (Plan 042)
+  async list(prefix) {
+    const dir = join(SESSIONS_DIR, prefix);
+    if (!existsSync(dir)) return [];
+    const entries = await readdir(dir, { withFileTypes: true });
+    return entries.filter((e) => e.isFile()).map((e) => prefix + e.name);
+  },
 };

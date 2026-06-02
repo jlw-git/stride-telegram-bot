@@ -7,6 +7,7 @@
 //   write(key, v) → void
 //   delete(key)   → void
 //   listChats()   → string[]    chatIds with at least one stored file
+//   list(prefix)  → string[]    bare keys under a dir-like prefix (Plan 042)
 
 let _backend = null;
 

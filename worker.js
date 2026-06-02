@@ -31,6 +31,7 @@ let _coachToolcalls = false;
 let _weeklyPlanner = false;
 let _memoryAgent = false;
 let _reportNarrative = false;
+let _memoryRetrieval = false;
 
 function getBot(env) {
   if (_bot) return _bot;
@@ -49,6 +50,8 @@ function getBot(env) {
   _memoryAgent = env.MEMORY_AGENT === "on";
   // Narrative GP report agent (Plan 041). Off by default.
   _reportNarrative = env.REPORT_NARRATIVE === "on";
+  // Memory retrieval (Plan 042). Off by default.
+  _memoryRetrieval = env.MEMORY_RETRIEVAL === "on";
   _allowList = env.ALLOWED_USER_IDS
     ? new Set(
         env.ALLOWED_USER_IDS.split(",").map((s) => s.trim()).filter(Boolean),
@@ -66,7 +69,7 @@ function getBot(env) {
   _bot = new Bot(env.TELEGRAM_BOT_TOKEN, {
     botInfo: env.BOT_INFO ? JSON.parse(env.BOT_INFO) : undefined,
   });
-  registerHandlers(_bot, _llm, _model, _allowList, _scoutModel, _safetyModel, _coachToolcalls, _reportNarrative);
+  registerHandlers(_bot, _llm, _model, _allowList, _scoutModel, _safetyModel, _coachToolcalls, _reportNarrative, _memoryRetrieval);
   return _bot;
 }
 
