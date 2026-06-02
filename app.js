@@ -43,6 +43,7 @@ import { COACH_TOOLS, extractFromToolCalls } from "./coachTools.js";
 import { triggers as crisisTriggers, CRISIS_RESPONSE } from "./crisisFilter.js";
 import { classify, safetyResponse, SAFETY_FALLBACK_COPY, classifyCheckin, classifyTrajectory } from "./safetyClassifier.js";
 import { buildReport } from "./report.js";
+import { maybeReportNarrative } from "./reportNarrative.js";
 import { findEvents } from "./eventScout.js";
 import { callWithRetry } from "./llmRetry.js";
 
@@ -927,7 +928,7 @@ async function handlePivotAccepted(ctx, chatId, arm, state) {
 // Wire all command, callback, and message handlers onto a freshly-created Bot.
 // llm + model are passed in so both local and Workers entrypoints can pick
 // their own (different env-var sources, different secret stores).
-export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyModel, toolMode) {
+export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyModel, toolMode, reportNarrativeOn) {
   bot.use(async (ctx, next) => {
     if (!allowList) return next();
     const id = String(ctx.from?.id ?? "");
@@ -983,6 +984,11 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
       await ctx.replyWithDocument(new InputFile(pdfBytes, filename), {
         caption: "Your Behavioral Activity Report 🌿 Share this at your next Healthier SG check-in.",
       });
+      // Narrative GP summary (Plan 041) — reviewable prose alongside the PDF.
+      const narrative = await maybeReportNarrative(llm, model, profile, entries, reportNarrativeOn);
+      if (narrative) {
+        await ctx.reply(`📝 *Summary for your GP*\n\n${narrative}`, { parse_mode: "Markdown" });
+      }
       log("report_generated", { chatId, entries: entries.length, arm: profile.ablationArm });
     } catch (err) {
       console.error("Report generation error:", err);

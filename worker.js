@@ -29,6 +29,8 @@ let _scoutModel = null;
 let _safetyModel = null;
 let _coachToolcalls = false;
 let _weeklyPlanner = false;
+let _memoryAgent = false;
+let _reportNarrative = false;
 
 function getBot(env) {
   if (_bot) return _bot;
@@ -43,6 +45,10 @@ function getBot(env) {
   _coachToolcalls = env.COACH_TOOLCALLS === "on";
   // Proactive weekly planner (Plan 038). Off by default.
   _weeklyPlanner = env.WEEKLY_PLANNER === "on";
+  // Long-term memory agent (Plan 040). Off by default.
+  _memoryAgent = env.MEMORY_AGENT === "on";
+  // Narrative GP report agent (Plan 041). Off by default.
+  _reportNarrative = env.REPORT_NARRATIVE === "on";
   _allowList = env.ALLOWED_USER_IDS
     ? new Set(
         env.ALLOWED_USER_IDS.split(",").map((s) => s.trim()).filter(Boolean),
@@ -60,7 +66,7 @@ function getBot(env) {
   _bot = new Bot(env.TELEGRAM_BOT_TOKEN, {
     botInfo: env.BOT_INFO ? JSON.parse(env.BOT_INFO) : undefined,
   });
-  registerHandlers(_bot, _llm, _model, _allowList, _scoutModel, _safetyModel, _coachToolcalls);
+  registerHandlers(_bot, _llm, _model, _allowList, _scoutModel, _safetyModel, _coachToolcalls, _reportNarrative);
   return _bot;
 }
 
@@ -114,6 +120,6 @@ export default {
   async scheduled(event, env, ctx) {
     setStorage(makeKvStorage(env.STRIDE_KV));
     const bot = getBot(env);
-    ctx.waitUntil(tick(bot, _llm, _model, _weeklyPlanner));
+    ctx.waitUntil(tick(bot, _llm, _model, _weeklyPlanner, _memoryAgent, _reportNarrative));
   },
 };

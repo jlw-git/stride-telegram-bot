@@ -803,4 +803,30 @@ Concretely:
 
 **Out of scope:** the eval/grading agent (F6b — synthetic conversations vs the behavioural rubric) and export redaction (Plan 033 already covers it) — follow-ups.
 
+---
+
+### DT29: Long-term memory agent (Plan 040, agentic F4)
+
+**Context:** Prompts carry only the last ~20 exchanges (`truncateMemoryForPrompt`); older context rolls into `memory/YYYY-MM-DD.md` archives nothing ever re-reads, so durable preferences ("prefers Eco Green", "home yoga when it rains") are forgotten. USER.md's `## Notes` are injected every turn but only the user can populate them.
+
+**Decision:** New `memoryAgent.js` periodically distils the day's MEMORY into durable Notes facts: `parseFactsResponse` (JSON array or list → clean strings, number-safe) and `mergeFacts` (deduped union, capped, recency-wins) are pure; `distillFacts` is the LLM step (durable-only, fail-safe `[]`); `consolidateMemory` reads MEMORY, skips if too short, distils, merges into Notes, stamps state. `chatStore.js` gains surgical `readNotes` / `writeNotes` (Profile untouched) + `markMemoryConsolidated` / `last_memory_consolidation_at`. Because Notes are already in every prompt, this doubles as lightweight retrieval.
+
+**Trigger/gating:** `MEMORY_AGENT` env (off by default). The scheduler's `maybeConsolidateMemory` runs ~once/day per chat (cadence stamp + min-content guard), reusing the `llm`/`model` threaded in for F3; a dev CLI `scripts/memory-consolidate.mjs` runs it on demand. Errors never abort a tick.
+
+**Verification:** `scripts/verify-memory-agent.mjs` — 20 assertions (parse JSON/bullet/numbered + number-safety + dedupe + cap; merge union/cap/recency; Notes round-trip; `consolidateMemory` end-to-end with a mock LLM incl. insufficient-memory and no-new-facts). All five other suites green.
+
+**Out of scope:** semantic retrieval over archives (F4b) and consolidating the historical archive files — the live day's log is distilled; archives stay as backup.
+
+---
+
+### DT30: Narrative GP report agent (Plan 041, agentic F5)
+
+**Context:** The `report.js` PDF is precise but all numbers; a GP skims faster with a one-paragraph plain-English summary, and the patient gets reviewable prose to forward.
+
+**Decision:** New `reportNarrative.js` writes a short clinical summary from the ledger: `computeReportStats` and `fallbackNarrative` are pure; `composeReportNarrative` is the LLM step (grounded *only* in the stats, no invention, fail-safe to the fallback); `maybeReportNarrative` returns `null` when off. It is sent as a **follow-up message after the PDF** at the two canonical deliveries (`/report` and the scheduler auto-report) — **`report.js` is not modified**, so the deterministic PDF stays the ground truth and there is zero render risk. Gated by `REPORT_NARRATIVE` (off by default).
+
+**Verification:** `scripts/verify-report-narrative.mjs` — 20 assertions (stat counts, completionRate-null-when-undecided, streak, pivots; fallback branches; compose/maybe with a mock LLM incl. off→null and no-model→deterministic fallback). All six other suites green.
+
+**Out of scope:** embedding the narrative inside the PDF, and the conversational GP-intent inline path (same helper — trivial follow-up).
+
 **Outcome:** `scrapeRunning.js`, `clubs.js` added. `chatStore.js` extended with `readRunningCache`/`writeRunningCache`. `scheduler.js` extended with `maybeScrapeRunningEvents`. `eventScout.js` updated to route running/walking activities to cache. Plan 027.

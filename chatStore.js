@@ -182,6 +182,35 @@ export async function readUserProfile(chatId) {
   };
 }
 
+// Read the freeform Notes section of USER.md as a list of bullet items (Plan 040).
+// The template placeholder line (no leading "- ") is excluded.
+export async function readNotes(chatId) {
+  const text = await readUser(chatId);
+  const m = text.match(/## Notes([\s\S]*)$/);
+  if (!m) return [];
+  return m[1]
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith("- "))
+    .map((l) => l.slice(2).trim())
+    .filter(Boolean);
+}
+
+// Replace the Notes section with the given bullet items (Plan 040). Surgical —
+// the Profile section is untouched. Empty list restores the template placeholder.
+export async function writeNotes(chatId, notes) {
+  const s = storage();
+  const current = (await s.read(userKey(chatId))) ?? USER_TEMPLATE;
+  const body = notes && notes.length
+    ? notes.map((n) => `- ${n}`).join("\n")
+    : "(Things the user has asked Stride to remember go here, one bullet per item.)";
+  const block = `## Notes\n${body}\n`;
+  const updated = /## Notes[\s\S]*$/.test(current)
+    ? current.replace(/## Notes[\s\S]*$/, block)
+    : current.replace(/\n*$/, "") + `\n\n${block}`;
+  await s.write(userKey(chatId), updated);
+}
+
 // Surgical patch for TTM Stage field — does not touch other profile fields.
 export async function writeTtmStage(chatId, stage) {
   const s = storage();
@@ -461,6 +490,7 @@ const EMPTY_STATE = () => ({
   pending_pivot: null,
   last_snag_at: null,           // last user-facing LLM-error reply timestamp (Plan 029)
   l3_turn_count: 0,             // L0 turns since the last Layer 3 trajectory check (Plan 032)
+  last_memory_consolidation_at: null, // last memory-agent consolidation (Plan 040)
 });
 
 export async function readState(chatId) {
@@ -503,6 +533,12 @@ export async function markWeeklyNudgeSent(chatId) {
   state.last_weekly_nudge_at = new Date().toISOString();
   // Track un-answered nudges for fatigue backoff (Plan 038).
   state.weekly_nudge_unanswered = (state.weekly_nudge_unanswered || 0) + 1;
+  await writeState(chatId, state);
+}
+
+export async function markMemoryConsolidated(chatId) {
+  const state = await readState(chatId);
+  state.last_memory_consolidation_at = new Date().toISOString();
   await writeState(chatId, state);
 }
 

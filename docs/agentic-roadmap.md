@@ -106,8 +106,8 @@ table kept as ground truth and the prose human-reviewable before send. → *plan
 | F2 | Agentic event scout | 1 | `plans/037-agentic-event-scout.md` | ✅ Built & verified |
 | F6 | Offline safety-review agent (eval agent = F6b, deferred) | 1 (parallel) | `plans/039-safety-review-agent.md` | ✅ Built & verified |
 | F3 | Proactive weekly planner | 2 | `plans/038-proactive-weekly-planner.md` | ✅ Built & verified (ablation-gated) |
-| F4 | Long-term memory agent | 2 | TBD | ⬜ Not started |
-| F5 | Narrative GP report agent | 2 | TBD | ⬜ Not started |
+| F4 | Long-term memory agent (retrieval = F4b, deferred) | 2 | `plans/040-memory-agent.md` | ✅ Built & verified |
+| F5 | Narrative GP report agent | 2 | `plans/041-report-narrative-agent.md` | ✅ Built & verified |
 
 Legend: ⬜ not started · 📝 planned · 🚧 in progress · ✅ shipped.
 

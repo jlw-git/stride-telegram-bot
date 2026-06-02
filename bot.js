@@ -18,6 +18,8 @@ const {
   SAFETY_MODEL,
   COACH_TOOLCALLS,
   WEEKLY_PLANNER,
+  MEMORY_AGENT,
+  REPORT_NARRATIVE,
 } = process.env;
 
 if (!TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN missing in .env");
@@ -37,6 +39,12 @@ const COACH_TOOLCALLS_ON = COACH_TOOLCALLS === "on";
 // Proactive weekly planner (Plan 038). Off by default — reasons over history to
 // decide whether/what to nudge, with fatigue backoff.
 const WEEKLY_PLANNER_ON = WEEKLY_PLANNER === "on";
+// Long-term memory agent (Plan 040). Off by default — distils the chat log into
+// durable USER.md Notes ~once a day.
+const MEMORY_AGENT_ON = MEMORY_AGENT === "on";
+// Narrative GP report agent (Plan 041). Off by default — adds a plain-English
+// clinical summary alongside the PDF report.
+const REPORT_NARRATIVE_ON = REPORT_NARRATIVE === "on";
 
 const allowList = ALLOWED_USER_IDS
   ? new Set(ALLOWED_USER_IDS.split(",").map((s) => s.trim()).filter(Boolean))
@@ -54,7 +62,7 @@ const llm = new OpenAI({
 });
 
 const bot = new Bot(TELEGRAM_BOT_TOKEN);
-registerHandlers(bot, llm, MODEL, allowList, SCOUT_MODEL, SAFETY_MODEL_RESOLVED, COACH_TOOLCALLS_ON);
+registerHandlers(bot, llm, MODEL, allowList, SCOUT_MODEL, SAFETY_MODEL_RESOLVED, COACH_TOOLCALLS_ON, REPORT_NARRATIVE_ON);
 
 bot.start();
 console.log(
@@ -63,4 +71,4 @@ console.log(
     (COACH_TOOLCALLS_ON ? " (tool-calling: on)" : "") +
     `. Press Ctrl+C to stop.`,
 );
-startScheduler(bot, llm, MODEL, WEEKLY_PLANNER_ON);
+startScheduler(bot, llm, MODEL, WEEKLY_PLANNER_ON, MEMORY_AGENT_ON, REPORT_NARRATIVE_ON);

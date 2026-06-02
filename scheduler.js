@@ -32,6 +32,12 @@ import {
   writeRunningCache,
 } from "./chatStore.js";
 import { decideWeeklyNudge, chooseNudgeOpening, composeNudge, MAX_UNANSWERED } from "./weeklyPlanner.js";
+import { consolidateMemory } from "./memoryAgent.js";
+import { maybeReportNarrative } from "./reportNarrative.js";
+
+// Memory agent (Plan 038/040): consolidate a chat's log into durable USER.md
+// Notes at most ~once a day per chat.
+const MEMORY_CONSOLIDATE_MIN_GAP_MS = 20 * 60 * 60 * 1000;
 
 // Refresh the running.sg event cache once a week (Sundays).
 // Stale tolerance: if the last scrape was < 7 days ago, skip.
@@ -83,28 +89,32 @@ function log(event, data = {}) {
 // the cron in wrangler.toml. (Plan 014)
 // llm/model/plannerOn power the proactive weekly planner (Plan 038). They're
 // optional: when omitted (or plannerOn false) the legacy static nudge runs.
-export function startScheduler(bot, llm, model, plannerOn) {
+export function startScheduler(bot, llm, model, plannerOn, memoryOn, reportNarrativeOn) {
   const planner = { llm, model, plannerOn: !!plannerOn };
   // Catch-up tick on boot (covers the gap if the bot was down).
-  tick(bot, llm, model, plannerOn).catch((err) => console.error("Scheduler boot tick failed:", err));
+  tick(bot, llm, model, plannerOn, memoryOn, reportNarrativeOn).catch((err) => console.error("Scheduler boot tick failed:", err));
   setInterval(() => {
-    tick(bot, llm, model, plannerOn).catch((err) => console.error("Scheduler tick failed:", err));
+    tick(bot, llm, model, plannerOn, memoryOn, reportNarrativeOn).catch((err) => console.error("Scheduler tick failed:", err));
   }, TICK_MS);
   console.log(
     `Scheduler started, ticking every ${TICK_MS / 60000} min.` +
-      (planner.plannerOn ? " (weekly planner: on)" : ""),
+      (planner.plannerOn ? " (weekly planner: on)" : "") +
+      (memoryOn ? " (memory agent: on)" : "") +
+      (reportNarrativeOn ? " (report narrative: on)" : ""),
   );
 }
 
-export async function tick(bot, llm, model, plannerOn) {
+export async function tick(bot, llm, model, plannerOn, memoryOn, reportNarrativeOn) {
   const planner = { llm, model, plannerOn: !!plannerOn };
+  const mem = { llm, model, on: !!memoryOn };
+  const report = { llm, model, on: !!reportNarrativeOn };
   const now = new Date();
   await maybeScrapeRunningEvents(now);
   const chatIds = await listChats();
   log("tick", { chatCount: chatIds.length });
   for (const chatId of chatIds) {
     try {
-      await processChat(bot, chatId, now, planner);
+      await processChat(bot, chatId, now, planner, mem, report);
     } catch (err) {
       log("tick_error", { chatId, error: err.message });
       console.error(`Scheduler error for chat ${chatId}:`, err);
@@ -112,7 +122,7 @@ export async function tick(bot, llm, model, plannerOn) {
   }
 }
 
-async function processChat(bot, chatId, now, planner = { plannerOn: false }) {
+async function processChat(bot, chatId, now, planner = { plannerOn: false }, mem = { on: false }, report = { on: false }) {
   const [state, profile] = await Promise.all([
     readState(chatId),
     readUserProfile(chatId),
@@ -129,7 +139,24 @@ async function processChat(bot, chatId, now, planner = { plannerOn: false }) {
   }
 
   await maybeFireWeeklyNudge(bot, chatId, state, now, arm, profile, planner);
-  await maybeFireAutoReport(bot, chatId, profile, state, now);
+  await maybeFireAutoReport(bot, chatId, profile, state, now, report);
+  await maybeConsolidateMemory(chatId, state, now, mem);
+}
+
+// Memory agent (Plan 040): distil the chat's log into durable USER.md Notes.
+// Paced to ~once a day per chat; gated by MEMORY_AGENT. Errors never abort a tick.
+async function maybeConsolidateMemory(chatId, state, now, mem) {
+  if (!mem?.on) return;
+  const last = state.last_memory_consolidation_at ? Date.parse(state.last_memory_consolidation_at) : null;
+  if (last && now.getTime() - last < MEMORY_CONSOLIDATE_MIN_GAP_MS) return;
+  try {
+    const res = await consolidateMemory(chatId, mem.llm, mem.model);
+    if (res.consolidated || res.reason !== "insufficient_memory") {
+      log("memory_consolidated", { chatId, ...res });
+    }
+  } catch (err) {
+    log("memory_consolidate_error", { chatId, error: err.message });
+  }
 }
 
 async function maybeFirePre(bot, chatId, state, goal, scheduledMs, now, arm) {
@@ -169,7 +196,7 @@ async function maybeFirePost(bot, chatId, state, goal, scheduledMs, now, arm) {
   log("reminder_post", { chatId, activity: goal.activity, arm });
 }
 
-async function maybeFireAutoReport(bot, chatId, profile, state, now) {
+async function maybeFireAutoReport(bot, chatId, profile, state, now, report = { on: false }) {
   const schedule = state.report_schedule || { mode: "quarterly" };
   const mode = schedule.mode || "quarterly";
 
@@ -211,6 +238,11 @@ async function maybeFireAutoReport(bot, chatId, profile, state, now) {
       ? "Here's your Behavioral Activity Report 🌿 Good luck at your check-in!"
       : "Your Behavioral Activity Report 🌿 Handy for your next Healthier SG check-in.";
     await bot.api.sendDocument(chatId, new InputFile(pdfBytes, filename), { caption });
+    // Narrative GP summary (Plan 041) — reviewable prose alongside the PDF.
+    const narrative = await maybeReportNarrative(report.llm, report.model, profile, entries, report.on);
+    if (narrative) {
+      await bot.api.sendMessage(chatId, `📝 *Summary for your GP*\n\n${narrative}`, { parse_mode: "Markdown" });
+    }
     await markAutoReportSent(chatId);
     log("report_auto", { chatId, mode, entries: entries.length });
   } catch (err) {
