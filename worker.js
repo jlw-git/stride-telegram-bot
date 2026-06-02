@@ -27,6 +27,8 @@ let _model = null;
 let _allowList = null;
 let _scoutModel = null;
 let _safetyModel = null;
+let _coachToolcalls = false;
+let _weeklyPlanner = false;
 
 function getBot(env) {
   if (_bot) return _bot;
@@ -36,6 +38,11 @@ function getBot(env) {
   // Safety Layer 2 model (Plan 030). When unset, classifier shares the coaching
   // model. Production should set a paid model — see PRD §5.7.
   _safetyModel = env.SAFETY_MODEL || null;
+  // Tool-calling coaching loop (Plan 036). Off unless explicitly enabled on a
+  // tool-capable model — verify with scripts/verify-toolcalls.mjs first.
+  _coachToolcalls = env.COACH_TOOLCALLS === "on";
+  // Proactive weekly planner (Plan 038). Off by default.
+  _weeklyPlanner = env.WEEKLY_PLANNER === "on";
   _allowList = env.ALLOWED_USER_IDS
     ? new Set(
         env.ALLOWED_USER_IDS.split(",").map((s) => s.trim()).filter(Boolean),
@@ -53,7 +60,7 @@ function getBot(env) {
   _bot = new Bot(env.TELEGRAM_BOT_TOKEN, {
     botInfo: env.BOT_INFO ? JSON.parse(env.BOT_INFO) : undefined,
   });
-  registerHandlers(_bot, _llm, _model, _allowList, _scoutModel, _safetyModel);
+  registerHandlers(_bot, _llm, _model, _allowList, _scoutModel, _safetyModel, _coachToolcalls);
   return _bot;
 }
 
@@ -107,6 +114,6 @@ export default {
   async scheduled(event, env, ctx) {
     setStorage(makeKvStorage(env.STRIDE_KV));
     const bot = getBot(env);
-    ctx.waitUntil(tick(bot));
+    ctx.waitUntil(tick(bot, _llm, _model, _weeklyPlanner));
   },
 };

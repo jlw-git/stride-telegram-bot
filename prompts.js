@@ -120,6 +120,23 @@ Do NOT emit ONBOARD_COMPLETE yet — the motivation question is still pending.
 - No counterproposal hatch on name or neighbourhood questions — those are free text, the user is already unconstrained.
 - ONBOARD_NAME, ONBOARD_LOCATION, and ONBOARD_MOTIVATION are stripped from the visible reply by the bot.`;
 
+// Tool-calling mode preamble (Plan 036 — agentic F1). Injected at the top of
+// the prompt when COACH_TOOLCALLS is on. It overrides the "emit marker"
+// instructions scattered through AGENTS.md / SOUL.md / the onboarding preamble
+// without rewriting them: wherever those say "emit X", the model calls the
+// matching tool instead. Marker parsing still runs as a fallback in app.js.
+const TOOL_MODE_PREAMBLE = `# 🔧 TOOL-CALLING MODE
+
+You have structured tools available. Whenever the instructions below tell you to emit a text marker or a \`\`\`json block, call the matching tool INSTEAD — never print the marker text:
+
+- emit \`ONBOARD_NAME\` / \`ONBOARD_LOCATION\` / \`ONBOARD_MOTIVATION\` → call \`setProfileField({ field, value })\`
+- emit \`ONBOARD_COMPLETE\` → call \`completeOnboarding({ name, location, interests })\`
+- a \`\`\`json Week Card block → call \`scheduleActivity({ activity, duration, day, time, location, benefit })\`
+- \`[TTM: <Stage>]\` → call \`setTtmStage({ stage })\`
+- \`[BTN: <label>]\` options → call \`offerChoices({ choices: [...] })\` once, with every label
+
+Put your normal conversational reply in the message content (no markers in it). You may call several tools in one turn — e.g. \`offerChoices\` alongside \`setProfileField\`. Everything else below — tone, flow, stages, word limits, safety — still applies exactly.`;
+
 // TTM stage-specific coaching language blocks (Plan 018).
 // Only injected for Arm A and Arm C (not Arm B).
 const TTM_LANGUAGE = {
@@ -194,7 +211,7 @@ export function getTimeContext() {
   return { todayDay: days[now.getDay()], timeOfDay };
 }
 
-export async function buildSystemPrompt(chatId) {
+export async function buildSystemPrompt(chatId, { toolMode = false } = {}) {
   const { todayDay, timeOfDay } = getTimeContext();
   const [agents, soul, user, memory, newUser, profile, ledger] = await Promise.all([
     loadAgents(),
@@ -208,7 +225,11 @@ export async function buildSystemPrompt(chatId) {
 
   const header = `# Current context\n\nToday is **${todayDay} ${timeOfDay}**.`;
 
-  const sections = [header, agents];
+  const sections = [header];
+  // Tool-calling mode preamble goes high in the prompt so it governs every
+  // "emit marker" instruction that follows. (Plan 036)
+  if (toolMode) sections.push(TOOL_MODE_PREAMBLE);
+  sections.push(agents);
   if (newUser) sections.push(ONBOARDING_PREAMBLE);
 
   // TTM coaching block — injected for Arm A, C, and unassigned. Arm B gets

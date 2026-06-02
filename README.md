@@ -22,6 +22,16 @@ Telegram-native version of [Stride](../stride-prototype), the AI health coach fo
 - `/start` — clear profile and begin a fresh check-in
 - `/reset` — same as `/start`
 
+## Optional: tool-calling mode (Plan 036)
+
+`COACH_TOOLCALLS=on` makes the coaching model express side effects (Week Card,
+onboarding saves, TTM shift, buttons) as structured **tool calls** instead of
+text markers — see [`docs/agentic-roadmap.md`](docs/agentic-roadmap.md). It needs
+a tool-capable model: the default free model does **not** emit tool calls, so
+also set `OPENROUTER_MODEL` to a verified one (e.g. `openai/gpt-oss-20b:free`).
+Verify any model first with `node scripts/verify-toolcalls.mjs`. Off by default —
+the marker path stays in production until you flip it.
+
 ## Project layout
 
 The system prompt is **assembled from four markdown files on every LLM call**:
@@ -57,6 +67,7 @@ The pivot flow is a hybrid: substitute computed by rule, offer language generate
 
 ## Source of truth
 
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — how the system runs: deployment modes, the message-handling pipeline, the LLM-component inventory, and the workflow → AI map. The "how it's built" layer, complementing the product/decision docs below.
 - [`PRD.md`](PRD.md) — current product requirements (3-stage flow, success metrics, safety guardrails, roadmap). Update this first when requirements change, then mirror behavior into `SOUL.md`.
 - [`DECISIONS.md`](DECISIONS.md) — decision log. D-numbers (D3, D4, D5, D6, D7, D11, D13, D19, D22, D23, D24, D32, D36, D37, D40) are carried over from the web prototype era; DT1+ are bot-specific.
 - [`AGENTS.md`](AGENTS.md) — workspace rules. Read by both the runtime LLM and IDE assistants (Claude Code, Cursor).

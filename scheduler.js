@@ -27,9 +27,11 @@ import {
   markAutoReportSent,
   setPendingAction,
   getLedgerEntries,
+  getLedgerSummary,
   readRunningCache,
   writeRunningCache,
 } from "./chatStore.js";
+import { decideWeeklyNudge, chooseNudgeOpening, composeNudge, MAX_UNANSWERED } from "./weeklyPlanner.js";
 
 // Refresh the running.sg event cache once a week (Sundays).
 // Stale tolerance: if the last scrape was < 7 days ago, skip.
@@ -79,23 +81,30 @@ function log(event, data = {}) {
 // In-process tick loop for the long-polling Node bot. Workers don't use this —
 // they call tick() directly from the Worker `scheduled` handler triggered by
 // the cron in wrangler.toml. (Plan 014)
-export function startScheduler(bot) {
+// llm/model/plannerOn power the proactive weekly planner (Plan 038). They're
+// optional: when omitted (or plannerOn false) the legacy static nudge runs.
+export function startScheduler(bot, llm, model, plannerOn) {
+  const planner = { llm, model, plannerOn: !!plannerOn };
   // Catch-up tick on boot (covers the gap if the bot was down).
-  tick(bot).catch((err) => console.error("Scheduler boot tick failed:", err));
+  tick(bot, llm, model, plannerOn).catch((err) => console.error("Scheduler boot tick failed:", err));
   setInterval(() => {
-    tick(bot).catch((err) => console.error("Scheduler tick failed:", err));
+    tick(bot, llm, model, plannerOn).catch((err) => console.error("Scheduler tick failed:", err));
   }, TICK_MS);
-  console.log(`Scheduler started, ticking every ${TICK_MS / 60000} min.`);
+  console.log(
+    `Scheduler started, ticking every ${TICK_MS / 60000} min.` +
+      (planner.plannerOn ? " (weekly planner: on)" : ""),
+  );
 }
 
-export async function tick(bot) {
+export async function tick(bot, llm, model, plannerOn) {
+  const planner = { llm, model, plannerOn: !!plannerOn };
   const now = new Date();
   await maybeScrapeRunningEvents(now);
   const chatIds = await listChats();
   log("tick", { chatCount: chatIds.length });
   for (const chatId of chatIds) {
     try {
-      await processChat(bot, chatId, now);
+      await processChat(bot, chatId, now, planner);
     } catch (err) {
       log("tick_error", { chatId, error: err.message });
       console.error(`Scheduler error for chat ${chatId}:`, err);
@@ -103,7 +112,7 @@ export async function tick(bot) {
   }
 }
 
-async function processChat(bot, chatId, now) {
+async function processChat(bot, chatId, now, planner = { plannerOn: false }) {
   const [state, profile] = await Promise.all([
     readState(chatId),
     readUserProfile(chatId),
@@ -119,7 +128,7 @@ async function processChat(bot, chatId, now) {
     }
   }
 
-  await maybeFireWeeklyNudge(bot, chatId, state, now, arm);
+  await maybeFireWeeklyNudge(bot, chatId, state, now, arm, profile, planner);
   await maybeFireAutoReport(bot, chatId, profile, state, now);
 }
 
@@ -209,14 +218,37 @@ async function maybeFireAutoReport(bot, chatId, profile, state, now) {
   }
 }
 
-async function maybeFireWeeklyNudge(bot, chatId, state, now, arm) {
+async function maybeFireWeeklyNudge(bot, chatId, state, now, arm, profile, planner = { plannerOn: false }) {
   // Arm C: no proactive nudges
   if (arm === "C") return;
   if (now.getDay() !== NUDGE_DAY) return;
   const hour = now.getHours();
   if (hour < NUDGE_HOUR_START || hour >= NUDGE_HOUR_END) return;
 
-  // Only nudge users who've engaged before but gone quiet.
+  // Proactive planner path (Plan 038) — reasons over history + nudge fatigue to
+  // decide whether/what to send. Gated by WEEKLY_PLANNER; legacy path otherwise.
+  if (planner.plannerOn) {
+    const decision = decideWeeklyNudge({
+      state,
+      now,
+      quietMs: NUDGE_MIN_QUIET_MS,
+      cooldownMs: NUDGE_COOLDOWN_MS,
+      maxUnanswered: MAX_UNANSWERED,
+    });
+    if (!decision.send) {
+      log("weekly_nudge_skipped", { chatId, reason: decision.reason, arm });
+      return;
+    }
+    const summary = await getLedgerSummary(chatId, 28);
+    const { intent, message: fallback } = chooseNudgeOpening({ profile, summary });
+    const message = await composeNudge(planner.llm, planner.model, { intent, summary, profile }, fallback);
+    await bot.api.sendMessage(chatId, message);
+    await markWeeklyNudgeSent(chatId);
+    log("reminder_weekly", { chatId, arm, planner: true, intent, reason: decision.reason });
+    return;
+  }
+
+  // Legacy static nudge (unchanged).
   const lastMsg = state.last_user_message_at ? Date.parse(state.last_user_message_at) : null;
   if (!lastMsg) return;
   if (now.getTime() - lastMsg < NUDGE_MIN_QUIET_MS) return;

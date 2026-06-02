@@ -459,6 +459,10 @@ Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are
 | Verify + flip on `EVENT_SCOUT_MODEL` via `scripts/verify-event-scout.mjs` | `[planned — script shipped plan 031]` |
 | Ablation readout — statistical comparison of Arm A vs Arm B retention | `[planned]` |
 
+### Agentic roadmap (phase 4)
+
+Stride is exploring modern agentic AI — tool-use, multi-step event research, proactive between-session planning, long-term memory — to deepen personalization while staying calm and safe. The boundary is fixed by **DT24**: agency only where a wrong step is cheap, recoverable, and catchable by a rule or human — never in the live safety path. The sequenced, feature-by-feature plan and live status live in [`docs/agentic-roadmap.md`](docs/agentic-roadmap.md); the architecture context is in [`ARCHITECTURE.md`](ARCHITECTURE.md). First foundation step: tool-calling refactor of the coaching loop (plan 036).
+
 ### Deferred
 
 | Item | Status |

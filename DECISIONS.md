@@ -731,4 +731,76 @@ The seven improvements and their evidence base:
 
 **Stale tolerance:** Scrape failures leave the existing cache in place. Stale events (past their date) are filtered out at read time. Cache age ≥ 7 days triggers re-scrape on next Sunday tick.
 
+---
+
+### DT24: Where Stride adds agency — the recoverability boundary (agentic roadmap)
+
+**Context:** Stride is deliberately rules-shaped — safety-critical and deterministic surfaces are hardcoded; the LLM supplies conversation voice plus a handful of single-shot classifications (see `ARCHITECTURE.md`). As we evaluate modern agentic AI (tool-use, multi-step planning, autonomous loops, long-term memory) to deliver more user value, we need one stable rule for *where* agency belongs, so each future feature decision doesn't re-litigate it from scratch.
+
+**Decision (guiding principle):** **Add agency where a wrong step is cheap and recoverable, and a rule or human can catch it. Keep it out of the irreversible, real-time, safety-critical path.**
+
+Concretely:
+
+- **Agency is welcome** in surfaces that are downstream, retryable, offline, or human-reviewed: multi-step event research, weekly planning *between* sessions, long-term memory consolidation, narrative report drafting, and dev-time eval / safety-review pipelines.
+- **Agency stays out** of the live safety gauntlet — Layers 1–3 remain deterministic and fail-open (D40, DT21, Plan 032) — and out of any action taken on the user's behalf in the world (e.g. event bookings, calendar writes beyond `.ics`) without explicit user confirmation.
+- The **tool-calling pattern** (the model *requests* an action; hand-written code *validates and executes* it) is the preferred way to add capability without surrendering control. It replaces brittle text-marker parsing while keeping the system in charge of every side effect.
+
+**Why this lives on:** Stride's value is calm, safe, predictable coaching. The cost of an autonomous misstep is highest exactly where it is least recoverable — a crisis reply, or an irreversible real-world action. This principle preserves the upside of agency (richer personalization, proactivity, less brittle plumbing) while fencing it away from the places a wrong move can't be undone.
+
+**Roadmap:** The full feature-by-feature plan lives in `docs/agentic-roadmap.md`, sequenced foundation-first (tool-calling refactor → agentic event scout → proactive planner → …). Each feature ships as its own `plans/NNN-*.md`.
+
+---
+
+### DT25: Tool-calling coaching loop shipped (Plan 036, agentic F1)
+
+**Context:** First step of the agentic roadmap (DT24). The coaching loop expressed every side effect as a text marker (`ONBOARD_*`, `[TTM:]`, `[BTN:]`, a ```json Week Card block) parsed by hand-written code in `app.js` — brittle to extend, and silent on malformed markers (the Plan 034 Precontemplation drop was this class of bug).
+
+**Decision:** Add a tool-calling layer (`coachTools.js`). The coaching model calls typed tools — `setProfileField`, `completeOnboarding`, `scheduleActivity`, `setTtmStage`, `offerChoices` — instead of emitting markers. `extractFromToolCalls` returns the **identical shape** `weekCard.extract` produces, so every downstream persistence/render branch in `app.js` is unchanged. A `TOOL_MODE_PREAMBLE` (prompts.js) overrides the "emit marker" instructions without rewriting `SOUL.md` / `AGENTS.md`. Per DT24 the model only *requests*; code still *validates and executes*.
+
+**Gating + recoverability:** off by default behind `COACH_TOOLCALLS` (env, both entrypoints). When on, the model still gets marker parsing as a fallback if it emits text instead of a tool call. Single-shot only — tool *results* are not fed back to the model (no autonomous loop); that stays out of scope per DT24.
+
+**Verification:** `scripts/verify-toolcalls.mjs` — 28 assertions covering per-tool parity with marker extraction, multi-tool turns, malformed/unknown-tool robustness, and preamble injection. Regression `scripts/verify-behavioural-changes.mjs` unchanged at 51 passing (default path untouched). Live: `openai/gpt-oss-20b:free` and `z-ai/glm-4.5-air:free` emit correct `scheduleActivity` calls end-to-end.
+
+**Deploy constraint:** the default `nvidia/nemotron-3-nano-30b-a3b:free` does NOT usably emit tool calls (0 under `auto`; provider rejects `tool_choice:required`). Enabling tool mode requires `COACH_TOOLCALLS=on` **and** `OPENROUTER_MODEL` set to a verified tool-capable model. Until a paid/verified model is chosen at deploy, the marker path remains production — which the off-by-default gate ensures.
+
+---
+
+### DT26: Agentic event scout — multi-source verify + rank (Plan 037, agentic F2)
+
+**Context:** The event scout returned the *first* cache hit (race or club) or one raw LLM reply — no ranking, dedupe, or fit scoring. A user got whichever club was first in the list, not the nearest one at a similar time.
+
+**Decision:** Refactor `eventScout.js` into a pure, testable pipeline: **gather** (in-window races + area-matched clubs + parsed LLM events) → **filterValid** (well-formed, in-window, not past) → **dedupeCandidates** (by normalised name, across sources) → **rankCandidates** (source tier race > club > llm, + area-proximity, + time-of-day match to the goal time, + soon-in-window recency) → **formatEvent**. `findEvents` gains `opts.time` (the Week Card goal time) for time-of-day ranking; `app.js` passes `{ time: card.time }`.
+
+**Cost (DT24 trade-off):** the LLM scout is still called **only on a cache miss**, preserving the Plan 027 cost profile; ranking/dedupe applies within whichever source set we already pay for. Cross-source cache+LLM merge is a future refinement gated on budget.
+
+**Verification:** `scripts/verify-event-scout-ranking.mjs` — 24 offline assertions over every stage + a mock-LLM `findEvents` round-trip (yoga / NO_EVENTS / walking-cache paths). Regressions green (verify-toolcalls 28, verify-behavioural-changes 51). The live web-search model is still picked at deploy via `scripts/verify-event-scout.mjs` (Plan 031); `EVENT_SCOUT_MODEL` stays off until then.
+
+**Out of scope:** ranking by TTM stage / confidence (profile coupling) and live URL re-fetch — noted as later refinements.
+
+---
+
+### DT27: Proactive weekly planner (Plan 038, agentic F3)
+
+**Context:** The weekly nudge (`maybeFireWeeklyNudge`) sent one hardcoded line to anyone quiet ≥7d on a Monday, and kept nudging users who never replied — which reads as nagging and erodes the calm tone.
+
+**Decision:** New `weeklyPlanner.js` runs a between-session planner: `decideWeeklyNudge` (quiet + cooldown gates plus **fatigue backoff** — stop after `MAX_UNANSWERED` un-answered nudges), `chooseNudgeOpening` (tone by ledger summary + TTM stage: celebrate streak / gentle low-bar after misses / re-invite after a gap / curiosity for Pre-Contemplation / default), and `composeNudge` (LLM-written opening with the rule-chosen line as fallback — DT19 pattern: decision by rule, language by model). New `weekly_nudge_unanswered` state counter (incremented by `markWeeklyNudgeSent`, reset by `touchUserMessage`).
+
+**Gating:** behind `WEEKLY_PLANNER` (env, off by default; `llm`/`model` threaded into `startScheduler`/`tick`). Arm C stays nudge-free (control); the planner applies to the arms that already nudge. When off, the legacy static nudge runs unchanged.
+
+**Verification:** `scripts/verify-weekly-planner.mjs` — 17 assertions (decision reasons incl. fatigue backoff, every opening tone, composeNudge fallback on empty/over-long/throw/absent-model). Regressions green (toolcalls 28, event-scout-ranking 24, behavioural 51).
+
+**Out of scope:** weather / public-holiday inputs — a later refinement.
+
+---
+
+### DT28: Offline safety-review agent (Plan 039, agentic F6)
+
+**Context:** Layers 2/3 capture non-L0 verdicts to per-chat `safety_samples.jsonl` and Plan 033 ships a clinician-packet *template*, but nothing analyses the accumulating samples — a reviewer must eyeball raw JSONL to spot an escalating user or a system-wide category.
+
+**Decision:** New `safetyReview.js` — `parseSamples` → `summarizeSamples` (level/category tallies, per-chat rollups, and flags: `l3_present`, `repeated_high` ≥2 L2/L3 in a chat, `escalation` rising level over time, `category_cluster` a category across ≥3 chats) → `formatReviewReport` (Markdown for the packet) → `composeReviewNarrative` (optional LLM summary, deterministic fallback). `readSafetySamples` added to `chatStore.js`; `scripts/safety-review.mjs` is the dev CLI. **Dev-time/offline only** — reads captured data, makes no live decisions, so nothing to gate (DT24: the safe place to be agentic).
+
+**Verification:** `scripts/verify-safety-review.mjs` — 19 assertions (malformed-line skipping, tallies, every flag rule + thresholds, report formatting, narrative fallbacks). CLI smoke against the real sessions dir exits cleanly on the empty case. Other four suites green.
+
+**Out of scope:** the eval/grading agent (F6b — synthetic conversations vs the behavioural rubric) and export redaction (Plan 033 already covers it) — follow-ups.
+
 **Outcome:** `scrapeRunning.js`, `clubs.js` added. `chatStore.js` extended with `readRunningCache`/`writeRunningCache`. `scheduler.js` extended with `maybeScrapeRunningEvents`. `eventScout.js` updated to route running/walking activities to cache. Plan 027.

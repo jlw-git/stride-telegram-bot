@@ -1,20 +1,24 @@
-// Event Scout (Plans 026 + 027) — finds group events for a given activity.
+// Event Scout (Plans 026 + 027, agentic upgrade Plan 037 / F2).
 //
-// Plan 027 routes running/walking activities to a local cache first
-// (running.sg races + curated SG clubs). Anything else falls through to the
-// Plan 026 path: a web-search-capable LLM via OpenRouter, using a separate
-// "scout model" so the main coaching LLM never processes untrusted web content.
+// Finds a group event for a given activity. Instead of returning the first hit,
+// it runs a small multi-step pipeline over a common candidate shape:
+//   gather (races + clubs + LLM) → verify/filter → dedupe → rank by fit → format
+// and surfaces the single best match.
 //
-// Output is validated before being sent to the user:
-//   - Must be ≤ 400 chars
-//   - Must contain at least one recognised event marker (emoji anchor)
-// Anything that doesn't pass is silently dropped — a scout failure never blocks
-// Week Card delivery.
+// Sources:
+//   - running.sg race cache (running only) — all upcoming-in-window races
+//   - curated SG clubs (running/walking) — area-matched
+//   - web-search LLM via OpenRouter (everything else, on cache miss) — a separate
+//     "scout model" so the main coaching LLM never processes untrusted web content
 //
-// Enabled by default. Set EVENT_SCOUT_MODEL=off to disable the LLM path
-// (the local cache route still works for running/walking).
-// To pick the right model for our OpenRouter tier, run:
-//   node scripts/verify-event-scout.mjs                  (Plan 031)
+// Cost note (Plan 037): the LLM scout is called ONLY on a cache miss, preserving
+// the Plan 027 cost profile. Ranking applies within whichever source set we have.
+//
+// Output is guarded before being sent: ≤ 400 chars and contains 📅 + 🔗. Anything
+// that fails is silently dropped — a scout miss never blocks Week Card delivery.
+//
+// Set EVENT_SCOUT_MODEL=off to disable the LLM path (cache route still works).
+// Pick a working web-search model with: node scripts/verify-event-scout.mjs
 
 import { readRunningCache } from "./chatStore.js";
 import { getClubsNear } from "./clubs.js";
@@ -32,44 +36,62 @@ function detectActivityType(activity) {
   return null;
 }
 
-// Window for "upcoming" race suggestions — events further out feel abstract.
+// Window for "upcoming" suggestions — events further out feel abstract.
 const RACE_WINDOW_DAYS = 60;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-// Cache route: try a relevant upcoming race first, then a curated club.
-// Returns a formatted string matching the LLM scout output format, or null.
-async function findRunningEvent(activity, location) {
+// --- Gather: cache sources (races + clubs) ---------------------------------
+
+// Returns structured candidates from the local cache for running/walking.
+// Running gets in-window races (with real dates) plus area-matched clubs;
+// walking gets area-matched clubs. Empty array for any other activity.
+export async function gatherCacheCandidates(activity, location) {
   const type = detectActivityType(activity);
-  if (!type) return null;
+  if (!type) return [];
 
-  // Race calendar applies to running activities only.
+  const out = [];
+
   if (type === "running") {
     const cache = await readRunningCache();
-    const events = cache?.events ?? [];
-    const nowMs = Date.now();
-    const cutoffMs = nowMs + RACE_WINDOW_DAYS * 24 * 60 * 60 * 1000;
-    const upcoming = events.find((e) => {
-      if (!e.date) return false;
+    for (const e of cache?.events ?? []) {
+      if (!e?.date) continue;
       const ms = new Date(e.date).getTime();
-      return !Number.isNaN(ms) && ms >= nowMs && ms <= cutoffMs;
-    });
-    if (upcoming) {
-      const dateStr = upcoming.dateStr || "Date TBC";
-      const loc = upcoming.location || "Singapore";
-      return `🏃 ${upcoming.name}\n📅 ${dateStr}\n📍 ${loc}\n🔗 ${upcoming.url}`;
+      if (Number.isNaN(ms)) continue;
+      out.push({
+        source: "race",
+        name: e.name,
+        dateMs: ms,
+        dateStr: e.dateStr || "Date TBC",
+        location: e.location || "Singapore",
+        timeText: e.dateStr || null,
+        url: e.url,
+        emoji: "🏃",
+      });
     }
   }
 
-  // Fall back to a curated club suggestion (works for running and walking).
   const area = location && location.toLowerCase() !== "home" ? location : null;
-  const clubs = getClubsNear(type, area);
-  if (clubs.length === 0) return null;
-  const club = clubs[0];
   const emoji = type === "walking" ? "🚶" : "🏃";
-  return `${emoji} ${club.name}\n📅 ${club.schedule}\n📍 ${club.areas.join(", ")}\n🔗 ${club.url}`;
+  for (const club of getClubsNear(type, area)) {
+    out.push({
+      source: "club",
+      name: club.name,
+      dateMs: null,
+      dateStr: club.schedule,
+      location: club.areas.join(", "),
+      timeText: club.schedule,
+      url: club.url,
+      emoji,
+    });
+  }
+
+  return out;
 }
 
+// --- Gather: LLM source ----------------------------------------------------
+
 const SCOUT_SYSTEM = `You are a Singapore group fitness event finder.
-Find 1-2 specific upcoming group fitness or wellness events in Singapore that match the activity type and area provided.
+Find 1-3 specific upcoming group fitness or wellness events in Singapore that match the activity type and area provided.
 
 Search these sources: HPB (hpb.gov.sg), ActiveSG (myactivesg.com), OnePA (onepa.gov.sg), PA Sports.
 
@@ -82,44 +104,177 @@ Reply using ONLY this format — no preamble, no explanation:
 Separate multiple events with a blank line.
 If no relevant upcoming events exist, reply with exactly: NO_EVENTS`;
 
-// Validate scout output before relaying to user.
-// Guards against garbled results, over-long web content, or injected instructions.
-// Plan 031: require BOTH a date marker (📅) and a URL marker (🔗) so we don't
-// surface event names without an actionable link.
+// Parse the emoji-formatted scout reply into structured candidates. Tolerant of
+// ordering and missing optional lines; requires a name line and a 🔗 url.
+export function parseLlmEvents(text) {
+  if (!text || text.startsWith("NO_EVENTS")) return [];
+  const out = [];
+  for (const block of text.split(/\n\s*\n/)) {
+    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 0) continue;
+
+    const after = (marker) => {
+      const line = lines.find((l) => l.includes(marker));
+      return line ? line.split(marker)[1].trim() : null;
+    };
+    const url = after("🔗");
+    const nameLine = lines.find((l) => !/📅|📍|🔗/.test(l));
+    if (!url || !nameLine) continue;
+
+    // Strip any leading emoji/punctuation/space from the name line.
+    const name = nameLine.replace(/^[^\p{L}\p{N}]+/u, "").trim();
+    const emojiMatch = nameLine.match(/^(\p{Emoji_Presentation}|\p{Extended_Pictographic})/u);
+    const dateStr = after("📅") || "Date TBC";
+    const ms = Date.parse(dateStr);
+
+    out.push({
+      source: "llm",
+      name,
+      dateMs: Number.isNaN(ms) ? null : ms,
+      dateStr,
+      location: after("📍") || "Singapore",
+      timeText: dateStr,
+      url,
+      emoji: emojiMatch ? emojiMatch[1] : "🏃",
+    });
+  }
+  return out;
+}
+
+async function gatherLlmCandidates(activity, location, llm, scoutModel) {
+  const area = location && location.toLowerCase() !== "home" ? location : "Singapore";
+  const query = `Upcoming group ${activity} events in ${area}, Singapore`;
+  try {
+    const completion = await callWithRetry(
+      llm,
+      {
+        model: scoutModel,
+        max_tokens: 300,
+        messages: [
+          { role: "system", content: SCOUT_SYSTEM },
+          { role: "user", content: query },
+        ],
+      },
+      { label: "event_scout" },
+    );
+    const text = completion.choices[0]?.message?.content?.trim() ?? "";
+    return parseLlmEvents(text);
+  } catch (err) {
+    console.warn("eventScout: search failed —", err?.message ?? err);
+    return [];
+  }
+}
+
+// --- Verify / dedupe / rank ------------------------------------------------
+
+// Keep only well-formed candidates whose dated events fall inside the window.
+// Undated candidates (recurring clubs, some LLM hits) are kept — they can't be
+// windowed but still carry an actionable link.
+export function filterValid(cands, nowMs, cutoffMs) {
+  return cands.filter((c) => {
+    if (!c || !c.name || !c.url) return false;
+    if (!/^https?:\/\//i.test(c.url)) return false;
+    if (c.dateMs != null && (c.dateMs < nowMs || c.dateMs > cutoffMs)) return false;
+    return true;
+  });
+}
+
+const normName = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+// Collapse duplicates across sources by normalised name (first occurrence wins).
+export function dedupeCandidates(cands) {
+  const seen = new Set();
+  const out = [];
+  for (const c of cands) {
+    const key = normName(c.name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(c);
+  }
+  return out;
+}
+
+// Parse a clock time ("7:30pm", "6:30am") into minutes since midnight, or null.
+export function timeToMinutes(text) {
+  const m = String(text || "").match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
+  if (!m) return null;
+  let h = parseInt(m[1], 10);
+  const min = m[2] ? parseInt(m[2], 10) : 0;
+  const ap = m[3].toLowerCase();
+  if (ap === "pm" && h < 12) h += 12;
+  if (ap === "am" && h === 12) h = 0;
+  return h * 60 + min;
+}
+
+// Fit score: source quality + area proximity + time-of-day match + recency.
+export function scoreCandidate(c, ctx = {}) {
+  let s = c.source === "race" ? 100 : c.source === "club" ? 70 : 60;
+
+  const loc = ctx.location ? ctx.location.toLowerCase() : null;
+  if (loc && loc !== "home" && c.location && c.location.toLowerCase().includes(loc)) {
+    s += 30;
+  }
+
+  if (ctx.goalMinutes != null) {
+    const cm = timeToMinutes(c.timeText);
+    if (cm != null && Math.abs(cm - ctx.goalMinutes) <= 120) s += 20;
+  }
+
+  if (c.dateMs != null && ctx.nowMs != null) {
+    const days = (c.dateMs - ctx.nowMs) / DAY_MS;
+    if (days <= 14) s += 15;
+    else if (days <= 30) s += 8;
+  }
+
+  return s;
+}
+
+// Rank highest score first; earliest dated event breaks ties.
+export function rankCandidates(cands, ctx = {}) {
+  return [...cands]
+    .map((c) => ({ c, score: scoreCandidate(c, ctx) }))
+    .sort((a, b) => b.score - a.score || (a.c.dateMs ?? Infinity) - (b.c.dateMs ?? Infinity))
+    .map((x) => x.c);
+}
+
+export function formatEvent(c) {
+  return `${c.emoji || "🏃"} ${c.name}\n📅 ${c.dateStr}\n📍 ${c.location}\n🔗 ${c.url}`;
+}
+
+// Final guard before relaying to the user (unchanged from Plans 026/031).
 function isValidEventResponse(text) {
   if (!text || text.length > 400) return false;
   return text.includes("📅") && text.includes("🔗");
 }
 
-// Find upcoming events matching activity + location.
-// Routes running/walking to the local cache first; everything else (and
-// running/walking misses) falls through to the LLM scout.
-// Returns a formatted Markdown string, or null if nothing found / feature disabled.
-export async function findEvents(activity, location, llm, scoutModel) {
-  // Plan 027: cache route — cheap, no LLM needed, works even when scout is off.
-  const cached = await findRunningEvent(activity, location);
-  if (cached) return cached;
+// --- Orchestration ---------------------------------------------------------
 
-  if (!llm || !scoutModel || scoutModel === "off") return null;
+// Find the single best upcoming event matching activity + location.
+// opts.time (the Week Card goal time) feeds time-of-day ranking.
+// Returns a formatted Markdown string, or null if nothing suitable / disabled.
+export async function findEvents(activity, location, llm, scoutModel, opts = {}) {
+  const nowMs = Date.now();
+  const cutoffMs = nowMs + RACE_WINDOW_DAYS * DAY_MS;
+  const ctx = {
+    location,
+    nowMs,
+    goalMinutes: opts.time != null ? timeToMinutes(opts.time) : null,
+  };
 
-  const area = location && location.toLowerCase() !== "home" ? location : "Singapore";
-  const query = `Upcoming group ${activity} events in ${area}, Singapore`;
+  // Cache first (Plan 027) — cheap, works even when the scout is off.
+  let candidates = await gatherCacheCandidates(activity, location);
 
-  try {
-    const completion = await callWithRetry(llm, {
-      model: scoutModel,
-      max_tokens: 200,
-      messages: [
-        { role: "system", content: SCOUT_SYSTEM },
-        { role: "user", content: query },
-      ],
-    }, { label: "event_scout" });
-    const text = completion.choices[0]?.message?.content?.trim() ?? "";
-    if (!text || text.startsWith("NO_EVENTS")) return null;
-    if (!isValidEventResponse(text)) return null;
-    return text;
-  } catch (err) {
-    console.warn("eventScout: search failed —", err?.message ?? err);
-    return null;
+  // LLM scout only on a cache miss — preserves the Plan 027 cost profile.
+  if (candidates.length === 0 && llm && scoutModel && scoutModel !== "off") {
+    candidates = await gatherLlmCandidates(activity, location, llm, scoutModel);
   }
+
+  if (candidates.length === 0) return null;
+
+  const valid = filterValid(candidates, nowMs, cutoffMs);
+  const deduped = dedupeCandidates(valid);
+  if (deduped.length === 0) return null;
+
+  const best = formatEvent(rankCandidates(deduped, ctx)[0]);
+  return isValidEventResponse(best) ? best : null;
 }

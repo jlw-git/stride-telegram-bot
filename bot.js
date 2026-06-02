@@ -16,6 +16,8 @@ const {
   ALLOWED_USER_IDS,
   EVENT_SCOUT_MODEL,
   SAFETY_MODEL,
+  COACH_TOOLCALLS,
+  WEEKLY_PLANNER,
 } = process.env;
 
 if (!TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN missing in .env");
@@ -28,6 +30,13 @@ const SCOUT_MODEL = EVENT_SCOUT_MODEL ?? "perplexity/llama-3.1-sonar-large-128k-
 // Safety Layer 2 + check-in classifier model (Plan 030). When unset, falls
 // back to MODEL. Production should run a paid model — see PRD §5.7.
 const SAFETY_MODEL_RESOLVED = SAFETY_MODEL || null;
+// Tool-calling coaching loop (Plan 036). Off by default — the model must
+// support tool calls; verify with scripts/verify-toolcalls.mjs before flipping
+// COACH_TOOLCALLS=on in production.
+const COACH_TOOLCALLS_ON = COACH_TOOLCALLS === "on";
+// Proactive weekly planner (Plan 038). Off by default — reasons over history to
+// decide whether/what to nudge, with fatigue backoff.
+const WEEKLY_PLANNER_ON = WEEKLY_PLANNER === "on";
 
 const allowList = ALLOWED_USER_IDS
   ? new Set(ALLOWED_USER_IDS.split(",").map((s) => s.trim()).filter(Boolean))
@@ -45,12 +54,13 @@ const llm = new OpenAI({
 });
 
 const bot = new Bot(TELEGRAM_BOT_TOKEN);
-registerHandlers(bot, llm, MODEL, allowList, SCOUT_MODEL, SAFETY_MODEL_RESOLVED);
+registerHandlers(bot, llm, MODEL, allowList, SCOUT_MODEL, SAFETY_MODEL_RESOLVED, COACH_TOOLCALLS_ON);
 
 bot.start();
 console.log(
   `Stride bot running on model ${MODEL}` +
     (SAFETY_MODEL_RESOLVED ? ` (safety: ${SAFETY_MODEL_RESOLVED})` : "") +
+    (COACH_TOOLCALLS_ON ? " (tool-calling: on)" : "") +
     `. Press Ctrl+C to stop.`,
 );
-startScheduler(bot);
+startScheduler(bot, llm, MODEL, WEEKLY_PLANNER_ON);

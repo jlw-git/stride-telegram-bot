@@ -243,11 +243,36 @@ export async function isNewUser(chatId) {
 
 // --- Activity ledger (per-chat ledger.json) ---------------------------------
 
+// Defensive parse for ledger.json. On corruption: log a structured event,
+// quarantine the raw bytes to ledger.corrupt.<ts> (best-effort, ignored if it
+// fails), and return []. Matches the fail-soft behaviour of getLedgerEntries
+// — writers that called bare JSON.parse used to throw and leave the user with
+// no reply while earlier state mutations stayed committed (split-brain).
+async function readLedgerEntriesRaw(chatId) {
+  const s = storage();
+  const raw = await s.read(ledgerKey(chatId));
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    console.error(JSON.stringify({
+      ts: new Date().toISOString(),
+      event: "ledger_corrupt",
+      chatId,
+      err: err?.message ?? String(err),
+    }));
+    try {
+      await s.write(`${ledgerKey(chatId)}.corrupt.${Date.now()}`, raw);
+    } catch {}
+    return [];
+  }
+}
+
 // Append a new goal entry. Called when a Week Card is generated.
 export async function appendLedgerEntry(chatId, entry) {
   const s = storage();
-  const raw = await s.read(ledgerKey(chatId));
-  const entries = raw ? JSON.parse(raw) : [];
+  const entries = await readLedgerEntriesRaw(chatId);
   entries.push({ ...entry, date: entry.date || todayStamp() });
   await s.write(ledgerKey(chatId), JSON.stringify(entries, null, 2));
 }
@@ -259,9 +284,8 @@ export async function appendLedgerEntry(chatId, entry) {
 // completions don't move the regression needle.
 export async function updateLedgerCompletion(chatId, date, completed) {
   const s = storage();
-  const raw = await s.read(ledgerKey(chatId));
-  if (!raw) return;
-  const entries = JSON.parse(raw);
+  const entries = await readLedgerEntriesRaw(chatId);
+  if (!entries.length) return;
   let idx = -1;
   for (let i = entries.length - 1; i >= 0; i--) {
     if (entries[i].date === date) { idx = i; break; }
@@ -332,14 +356,24 @@ export async function maybeRegressTtm(chatId) {
 // is a non-text signal for retrospective Arm A/B analysis.
 export async function setLedgerConfidence(chatId, date, score) {
   const s = storage();
-  const raw = await s.read(ledgerKey(chatId));
-  if (!raw) return;
-  const entries = JSON.parse(raw);
+  const entries = await readLedgerEntriesRaw(chatId);
   let idx = -1;
   for (let i = entries.length - 1; i >= 0; i--) {
     if (entries[i].date === date) { idx = i; break; }
   }
-  if (idx === -1) return;
+  if (idx === -1) {
+    // User answered the confidence ruler but no matching entry exists (corrupt
+    // ledger quarantined, or schedule_date never written). Leave a trace so the
+    // gap is debuggable instead of silently lost.
+    console.error(JSON.stringify({
+      ts: new Date().toISOString(),
+      event: "confidence_unrecorded",
+      chatId,
+      date,
+      score,
+    }));
+    return;
+  }
   entries[idx].confidence = score;
   await s.write(ledgerKey(chatId), JSON.stringify(entries, null, 2));
 }
@@ -418,6 +452,7 @@ const EMPTY_STATE = () => ({
   reminders_sent: {},
   last_user_message_at: null,
   last_weekly_nudge_at: null,
+  weekly_nudge_unanswered: 0,   // consecutive weekly nudges with no user reply (Plan 038 fatigue backoff)
   last_auto_report_at: null,   // unified timestamp across all auto-report modes (Plan 022)
   report_schedule: null,        // null = default quarterly. { mode, appointment_iso } (Plan 022)
   pending_action: null,
@@ -458,12 +493,16 @@ export async function markReminderSent(chatId, key) {
 export async function touchUserMessage(chatId) {
   const state = await readState(chatId);
   state.last_user_message_at = new Date().toISOString();
+  // User re-engaged — clear the weekly-nudge fatigue counter (Plan 038).
+  state.weekly_nudge_unanswered = 0;
   await writeState(chatId, state);
 }
 
 export async function markWeeklyNudgeSent(chatId) {
   const state = await readState(chatId);
   state.last_weekly_nudge_at = new Date().toISOString();
+  // Track un-answered nudges for fatigue backoff (Plan 038).
+  state.weekly_nudge_unanswered = (state.weekly_nudge_unanswered || 0) + 1;
   await writeState(chatId, state);
 }
 
@@ -548,6 +587,24 @@ export async function appendSafetySample(chatId, sample) {
   const existing = (await storage().read(key)) ?? "";
   const line = JSON.stringify(sample) + "\n";
   await storage().write(key, existing + line);
+}
+
+// Read a chat's captured safety samples as parsed objects (Plan 039). Malformed
+// or blank lines are skipped. Returns [] when no samples exist.
+export async function readSafetySamples(chatId) {
+  const raw = await storage().read(safetySamplesKey(chatId));
+  if (!raw) return [];
+  const out = [];
+  for (const line of raw.split("\n")) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      out.push(JSON.parse(t));
+    } catch {
+      /* skip malformed line */
+    }
+  }
+  return out;
 }
 
 // --- Layer 3 trajectory cadence + history (Plan 032) ------------------------

@@ -16,7 +16,7 @@ const ONBOARD_MOTIVATION_RE = /^ONBOARD_MOTIVATION:[ \t]*([^\n]+)\n?/m;
 // Two separate regexes handle the case where the model puts multiple BTNs on one line.
 const BTN_EXTRACT_RE = /\[BTN:\s*([^\]]+)\]/g;
 const BTN_STRIP_RE = /^[ \t]*(?:\[BTN:[^\]]*\][ \t]*)+\r?\n?/gm;
-const BUTTON_LABEL_MAX = 30;
+export const BUTTON_LABEL_MAX = 30;
 // `[TTM: Stage]` markers (plan 018) — stripped from visible reply, written to USER.md.
 const TTM_RE = /^\[TTM:\s*(Precontemplation|Contemplation|Preparation|Action|Maintenance)\s*\]\s*$/m;
 

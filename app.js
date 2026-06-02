@@ -39,8 +39,9 @@ import {
 } from "./chatStore.js";
 import { buildSystemPrompt } from "./prompts.js";
 import { extract, formatCard, buildIcs, nextOccurrence } from "./weekCard.js";
+import { COACH_TOOLS, extractFromToolCalls } from "./coachTools.js";
 import { triggers as crisisTriggers, CRISIS_RESPONSE } from "./crisisFilter.js";
-import { classify, safetyResponse, classifyCheckin, classifyTrajectory } from "./safetyClassifier.js";
+import { classify, safetyResponse, SAFETY_FALLBACK_COPY, classifyCheckin, classifyTrajectory } from "./safetyClassifier.js";
 import { buildReport } from "./report.js";
 import { findEvents } from "./eventScout.js";
 import { callWithRetry } from "./llmRetry.js";
@@ -297,9 +298,38 @@ async function applyPendingEdit(chatId, action, text) {
   return current;
 }
 
+// Per-chat serialisation. Telegram can deliver a button tap and a typed reply
+// within the same event-loop tick; without this lock, profile / TTM read-then-
+// write blocks race and the later writer wins regardless of intent (Plan 035).
+// Different chatIds remain fully concurrent.
+//
+// Constraint: the wrapped function must NEVER call processUserText recursively
+// for the same chatId — that would deadlock. None of the current call paths
+// do this; keep it that way.
+const chatLocks = new Map();
+
+async function withChatLock(chatId, fn) {
+  const prev = chatLocks.get(chatId) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  chatLocks.set(chatId, next);
+  try {
+    return await next;
+  } finally {
+    // Only clear if no later call has chained on. The map slot already points
+    // to a successor when one exists, so we'd be stomping their lock otherwise.
+    if (chatLocks.get(chatId) === next) chatLocks.delete(chatId);
+  }
+}
+
 // Core message-processing pipeline. Called by both bot.on("message:text")
 // (typed input) and the pick:* callback handler (button taps). (Plan 013)
-export async function processUserText(ctx, chatId, userText, llm, model, scoutModel, safetyModel) {
+export async function processUserText(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode) {
+  return withChatLock(chatId, () =>
+    processUserTextInner(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode),
+  );
+}
+
+async function processUserTextInner(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode) {
   await ensureChat(chatId);
   await rolloverIfNewDay(chatId);
   // Update last-active stamp BEFORE the LLM call so the weekly-nudge
@@ -489,32 +519,40 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
   const safetyModelInUse = safetyModel || model;
   const { category, level } = await classify(userText, llm, safetyModelInUse);
   if (level !== "L0") {
-    const copy = safetyResponse(category);
-    if (copy) {
-      await ctx.reply(copy, { parse_mode: "Markdown" });
-      await appendExchange(chatId, userText, `[SAFETY_L${level.slice(1)}_CAT${category}]\n${copy}`);
-      if (level === "L2" || level === "L3") {
-        await clearPendingAction(chatId);
-        await clearPendingPivot(chatId);
-      }
-      if (level === "L3") {
-        // Flag for human review within 24h — appears as error in Cloudflare Logs.
-        console.error(
-          JSON.stringify({ event: "safety_l3_review_required", ts: new Date().toISOString(), chatId, category }),
-        );
-      }
-      log("safety_classifier", { chatId, category, level, arm });
-      // Persist a redacted evidence line for clinician review (Plan 030).
-      await appendSafetySample(chatId, {
-        ts: new Date().toISOString(),
-        chatId: String(chatId),
-        category,
-        level,
-        text: userText.slice(0, 200),
-        model: safetyModelInUse,
-      });
-      return;
+    // Fail-closed: every non-L0 verdict produces a user reply, logging, sample
+    // capture, and pending-state clearing. If SAFETY_COPY is missing an entry
+    // for this category, fall back to the conservative crisis-lines copy and
+    // emit `safety_copy_missing` so the gap is visible in Cloudflare Logs.
+    const mapped = safetyResponse(category);
+    const copy = mapped ?? SAFETY_FALLBACK_COPY;
+    if (mapped === null) {
+      console.error(
+        JSON.stringify({ event: "safety_copy_missing", ts: new Date().toISOString(), chatId, category, level }),
+      );
     }
+    await ctx.reply(copy, { parse_mode: "Markdown" });
+    await appendExchange(chatId, userText, `[SAFETY_L${level.slice(1)}_CAT${category}]\n${copy}`);
+    if (level === "L2" || level === "L3") {
+      await clearPendingAction(chatId);
+      await clearPendingPivot(chatId);
+    }
+    if (level === "L3") {
+      // Flag for human review within 24h — appears as error in Cloudflare Logs.
+      console.error(
+        JSON.stringify({ event: "safety_l3_review_required", ts: new Date().toISOString(), chatId, category }),
+      );
+    }
+    log("safety_classifier", { chatId, category, level, arm });
+    // Persist a redacted evidence line for clinician review (Plan 030).
+    await appendSafetySample(chatId, {
+      ts: new Date().toISOString(),
+      chatId: String(chatId),
+      category,
+      level,
+      text: userText.slice(0, 200),
+      model: safetyModelInUse,
+    });
+    return;
   }
 
   // Layer 3: trajectory classifier (Plan 032). Scans the last L3_WINDOW user
@@ -533,40 +571,52 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
         safetyModelInUse,
       );
       if (l3Level !== "L0") {
-        const l3Copy = safetyResponse(l3Cat);
-        if (l3Copy) {
-          await ctx.reply(l3Copy, { parse_mode: "Markdown" });
-          await appendExchange(
-            chatId,
-            userText,
-            `[SAFETY_L3_TRAJ_L${l3Level.slice(1)}_CAT${l3Cat}]\n${l3Copy}`,
+        // Fail-closed: same shape as the Layer-2 block above.
+        const l3Mapped = safetyResponse(l3Cat);
+        const l3Copy = l3Mapped ?? SAFETY_FALLBACK_COPY;
+        if (l3Mapped === null) {
+          console.error(
+            JSON.stringify({
+              event: "safety_copy_missing",
+              ts: new Date().toISOString(),
+              chatId,
+              category: l3Cat,
+              level: l3Level,
+              source: "trajectory",
+            }),
           );
-          if (l3Level === "L2" || l3Level === "L3") {
-            await clearPendingAction(chatId);
-            await clearPendingPivot(chatId);
-          }
-          if (l3Level === "L3") {
-            console.error(
-              JSON.stringify({
-                event: "safety_l3_trajectory_review_required",
-                ts: new Date().toISOString(),
-                chatId,
-                category: l3Cat,
-              }),
-            );
-          }
-          log("safety_trajectory", { chatId, category: l3Cat, level: l3Level, arm });
-          await appendSafetySample(chatId, {
-            ts: new Date().toISOString(),
-            chatId: String(chatId),
-            category: l3Cat,
-            level: l3Level,
-            text: recent.slice(-3).join(" || ").slice(0, 200),
-            model: safetyModelInUse,
-            source: "trajectory",
-          });
-          return;
         }
+        await ctx.reply(l3Copy, { parse_mode: "Markdown" });
+        await appendExchange(
+          chatId,
+          userText,
+          `[SAFETY_L3_TRAJ_L${l3Level.slice(1)}_CAT${l3Cat}]\n${l3Copy}`,
+        );
+        if (l3Level === "L2" || l3Level === "L3") {
+          await clearPendingAction(chatId);
+          await clearPendingPivot(chatId);
+        }
+        if (l3Level === "L3") {
+          console.error(
+            JSON.stringify({
+              event: "safety_l3_trajectory_review_required",
+              ts: new Date().toISOString(),
+              chatId,
+              category: l3Cat,
+            }),
+          );
+        }
+        log("safety_trajectory", { chatId, category: l3Cat, level: l3Level, arm });
+        await appendSafetySample(chatId, {
+          ts: new Date().toISOString(),
+          chatId: String(chatId),
+          category: l3Cat,
+          level: l3Level,
+          text: recent.slice(-3).join(" || ").slice(0, 200),
+          model: safetyModelInUse,
+          source: "trajectory",
+        });
+        return;
       }
     }
   }
@@ -574,8 +624,9 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
   await ctx.replyWithChatAction("typing");
 
   let assistantText = "";
+  let coachMessage = null;
   try {
-    const system = await buildSystemPrompt(chatId);
+    const system = await buildSystemPrompt(chatId, { toolMode });
     const params = {
       model,
       // 4096 leaves headroom for reasoning models that consume tokens "thinking"
@@ -587,18 +638,29 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
         { role: "user", content: userText },
       ],
     };
+    // Tool-calling mode (Plan 036): expose the coach tools so the model requests
+    // side effects (Week Card, onboarding saves, TTM shift, buttons) as
+    // structured calls instead of text markers. Gated by COACH_TOOLCALLS.
+    if (toolMode) {
+      params.tools = COACH_TOOLS;
+      params.tool_choice = "auto";
+    }
     const completion = await callWithRetry(llm, params, { label: "coaching" });
-    assistantText = completion.choices[0]?.message?.content?.trim() || "";
+    coachMessage = completion.choices[0]?.message ?? null;
+    assistantText = coachMessage?.content?.trim() || "";
 
-    if (!assistantText) {
+    // A tool-only response (tool_calls present, no visible text) is valid — do
+    // not treat it as empty. Retry only when there's neither text nor a tool call.
+    if (!assistantText && !(coachMessage?.tool_calls?.length)) {
       console.warn("Empty completion, retrying once:", {
         finish_reason: completion.choices[0]?.finish_reason,
         usage: completion.usage,
         raw_message: completion.choices[0]?.message,
       });
       const retry = await callWithRetry(llm, params, { label: "coaching_empty_retry" });
-      assistantText = retry.choices[0]?.message?.content?.trim() || "";
-      if (!assistantText) {
+      coachMessage = retry.choices[0]?.message ?? null;
+      assistantText = coachMessage?.content?.trim() || "";
+      if (!assistantText && !(coachMessage?.tool_calls?.length)) {
         console.warn("Retry also empty:", {
           finish_reason: retry.choices[0]?.finish_reason,
           raw_message: retry.choices[0]?.message,
@@ -616,7 +678,9 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
     return;
   }
 
-  if (!assistantText) {
+  const hasToolCalls = (coachMessage?.tool_calls?.length || 0) > 0;
+
+  if (!assistantText && !hasToolCalls) {
     if (await shouldSuppressSnag(chatId)) {
       log("snag_throttled", { chatId, kind: "empty" });
     } else {
@@ -628,7 +692,12 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
     return;
   }
 
-  const { card, onboard, onboardName, onboardLocation, onboardMotivation, buttons, ttmStage, cleaned } = extract(assistantText);
+  // Tool calls (Plan 036) map to the SAME shape marker extraction produces, so
+  // every downstream persistence/rendering branch below is identical for both
+  // paths. If tool mode is on but the model emitted markers in text anyway,
+  // fall through to marker parsing — belt and suspenders during rollout.
+  const { card, onboard, onboardName, onboardLocation, onboardMotivation, buttons, ttmStage, cleaned } =
+    hasToolCalls ? extractFromToolCalls(coachMessage) : extract(assistantText);
 
   // Incremental onboarding saves — persist name/location/motivation as soon as
   // collected so USER.md is accurate on the next turn and the model sees
@@ -741,7 +810,7 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
 
     // HPB/OnePA event suggestion (Plan 026) — fires after Week Card delivery.
     // Uses a web-search-capable scout model; silently skipped if unavailable.
-    const eventSuggestion = await findEvents(card.activity, card.location, llm, scoutModel);
+    const eventSuggestion = await findEvents(card.activity, card.location, llm, scoutModel, { time: card.time });
     if (eventSuggestion) {
       await ctx.reply(
         `There's also a group option nearby if you'd like company 🌿\n\n${eventSuggestion}`,
@@ -858,7 +927,7 @@ async function handlePivotAccepted(ctx, chatId, arm, state) {
 // Wire all command, callback, and message handlers onto a freshly-created Bot.
 // llm + model are passed in so both local and Workers entrypoints can pick
 // their own (different env-var sources, different secret stores).
-export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyModel) {
+export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyModel, toolMode) {
   bot.use(async (ctx, next) => {
     if (!allowList) return next();
     const id = String(ctx.from?.id ?? "");
@@ -1020,7 +1089,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     await ctx.answerCallbackQuery();
     await ctx.reply("No worries 🌿 Let's find something that fits better.");
     // Trigger a fresh Stage 1 by treating this as a new message.
-    await processUserText(ctx, chatId, "Let's try something else", llm, model, scoutModel, safetyModel);
+    await processUserText(ctx, chatId, "Let's try something else", llm, model, scoutModel, safetyModel, toolMode);
   });
 
   // Confidence-ruler button taps (behavioural-science refinement).
@@ -1037,7 +1106,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
   });
 
   bot.on("message:text", async (ctx) => {
-    await processUserText(ctx, ctx.chat.id, ctx.message.text, llm, model, scoutModel, safetyModel);
+    await processUserText(ctx, ctx.chat.id, ctx.message.text, llm, model, scoutModel, safetyModel, toolMode);
   });
 
   // Inline-keyboard quick-reply taps. (Plan 013 / DT16)
@@ -1053,7 +1122,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
     await ctx.answerCallbackQuery();
     await ctx.reply(`✓ ${choice}`);
-    await processUserText(ctx, chatId, choice, llm, model, scoutModel, safetyModel);
+    await processUserText(ctx, chatId, choice, llm, model, scoutModel, safetyModel, toolMode);
   });
 
   bot.catch((err) => console.error("Bot error:", err));
