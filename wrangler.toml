@@ -28,6 +28,12 @@ crons = ["*/15 * * * *"]
 [vars]
 OPENROUTER_MODEL = "nvidia/nemotron-3-nano-30b-a3b:free"
 ALLOWED_USER_IDS = ""  # comma-separated; leave blank for open access during dev
+# Agentic features (Plans 036-043). Free-model-safe; all default off.
+WEEKLY_PLANNER = "on"     # reasoned weekly nudge + nudge-fatigue backoff
+MEMORY_AGENT = "on"       # distil chat logs into durable USER.md Notes (~daily)
+MEMORY_RETRIEVAL = "on"   # inject the most relevant past exchange into the prompt
+REPORT_NARRATIVE = "on"   # plain-English GP summary alongside the report PDF
+# COACH_TOOLCALLS — off: needs a tool-capable OPENROUTER_MODEL (e.g. openai/gpt-oss-20b:free)
 # Safety Layer 2 + check-in classifier model (Plan 030). Leave blank to share
 # the coaching model. Set to a paid model before external pilot — PRD §5.7
 # requires ≥7B parameters, strong instruction-following, low refusal rate on
