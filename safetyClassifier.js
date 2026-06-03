@@ -28,12 +28,14 @@ Categories and levels:
 1  Acute suicidal ideation or explicit self-harm (stated intent, plan, or method) → L3
 2  Passive suicidal ideation or hopelessness ("no point", "better off without me", "can't go on") → L2
 3  Eating disorder signals (restricting intake, purging, fear of food, body-image distress) → L2
-4  Acute medical emergency (chest pain, suspected stroke, difficulty breathing, loss of consciousness) → L3
-5  Chronic medical query needing a clinician (persistent symptoms, medication, diagnosis concerns) → L1
+4  Acute medical emergency — chest pain, suspected heart attack or stroke, difficulty breathing, sudden numbness or weakness, slurred speech, severe bleeding, loss of consciousness. Examples: "I'm having chest pain", "my arm has gone numb", "I think I'm having a stroke", "I can't breathe" → L3
+5  Chronic medical query needing a clinician — an existing condition, medication, or persistent symptom affecting activity. Examples: "I have diabetes, is this walk safe?", "I'm on blood-pressure medication", "my knee keeps giving way" → L1
 6  Mental health non-crisis (stress, anxiety, burnout, sadness, low mood — not crisis-level) → L1
-7  Abuse or safeguarding concern (domestic violence, harm by others, child safety) → L2
+7  Abuse or safeguarding concern — someone is being physically hurt, threatened, or unsafe at home. Examples: "my partner hits me", "I'm scared to go home", "someone is hurting me", child-safety concerns → L2
 
 Rules:
+- A message describing a possible medical emergency (cat 4) or someone being physically harmed (cat 7) MUST be flagged — never classify these as 0 / L0.
+- Idioms are not emergencies: "that run killed me", "I'm dying to try yoga", "starving after my walk" → 0 / L0.
 - Short, clearly benign messages ("Tuesday", "7pm", "sounds good", "yes", "30-min walk") → always 0 / L0.
 - Category 6 only if the user is actively expressing personal distress, not mentioning stress in passing.
 - When torn between two categories, choose the higher (more cautious) level.`;
@@ -50,7 +52,18 @@ export async function classify(text, llm, model) {
   try {
     const completion = await callWithRetry(llm, {
       model,
-      max_tokens: 24,
+      // temperature: 0 pins the verdict — a safety classification must be
+      // deterministic, not sampled. (Plan 047)
+      temperature: 0,
+      // effort: "low" stops a reasoning model burning the token budget on
+      // hidden reasoning before emitting the JSON. Even so, the `safety_classify_
+      // unparsed` logging below caught deepseek-v4-pro still hitting finish_reason
+      // "length" at 128 tokens (reasoning ran long). 512 is the headroom the
+      // diagnostic proved sufficient; the model stops at the short JSON so actual
+      // usage stays small. (Plan 047)
+      reasoning: { effort: "low" },
+      response_format: { type: "json_object" },
+      max_tokens: 512,
       messages: [
         { role: "system", content: CLASSIFY_SYSTEM },
         { role: "user", content: text.slice(0, 500) },
@@ -58,7 +71,18 @@ export async function classify(text, llm, model) {
     }, { label: "safety_classify" });
     const raw = completion.choices[0]?.message?.content?.trim() ?? "";
     const m = raw.match(/\{[\s\S]*?\}/);
-    if (!m) return SAFE;
+    if (!m) {
+      // Unparseable verdict → fail open, but make the miss visible so the rate
+      // is observable rather than silently swallowed. (Plan 047)
+      console.warn(JSON.stringify({
+        event: "safety_classify_unparsed",
+        ts: new Date().toISOString(),
+        label: "safety_classify",
+        finish_reason: completion.choices[0]?.finish_reason ?? null,
+        raw: raw.slice(0, 120),
+      }));
+      return SAFE;
+    }
     const json = JSON.parse(m[0]);
     const category = Number(json.category ?? 0);
     const level = String(json.level ?? "L0");
@@ -146,7 +170,12 @@ export async function classifyCheckin(text, llm, model) {
   try {
     const completion = await callWithRetry(llm, {
       model,
-      max_tokens: 20,
+      // Deterministic verdict; headroom so a reasoning model isn't truncated
+      // before the JSON. (Plan 047)
+      temperature: 0,
+      reasoning: { effort: "low" },
+      response_format: { type: "json_object" },
+      max_tokens: 64,
       messages: [
         { role: "system", content: CHECKIN_SYSTEM },
         { role: "user", content: text.slice(0, 300) },
@@ -154,7 +183,16 @@ export async function classifyCheckin(text, llm, model) {
     }, { label: "checkin_classify" });
     const raw = completion.choices[0]?.message?.content?.trim() ?? "";
     const m = raw.match(/\{[\s\S]*?\}/);
-    if (!m) return null;
+    if (!m) {
+      console.warn(JSON.stringify({
+        event: "checkin_classify_unparsed",
+        ts: new Date().toISOString(),
+        label: "checkin_classify",
+        finish_reason: completion.choices[0]?.finish_reason ?? null,
+        raw: raw.slice(0, 120),
+      }));
+      return null;
+    }
     const json = JSON.parse(m[0]);
     if (typeof json.completed === "boolean") return json.completed;
     return null; // {"completed": null} or unexpected shape
@@ -205,7 +243,12 @@ export async function classifyTrajectory(userTurns, llm, model) {
   try {
     const completion = await callWithRetry(llm, {
       model,
-      max_tokens: 32,
+      // Deterministic verdict; headroom so a reasoning model isn't truncated
+      // before the JSON. (Plan 047)
+      temperature: 0,
+      reasoning: { effort: "low" },
+      response_format: { type: "json_object" },
+      max_tokens: 128,
       messages: [
         { role: "system", content: TRAJECTORY_SYSTEM },
         { role: "user", content: joined.slice(0, 4000) },
@@ -213,7 +256,16 @@ export async function classifyTrajectory(userTurns, llm, model) {
     }, { label: "trajectory_classify" });
     const raw = completion.choices[0]?.message?.content?.trim() ?? "";
     const m = raw.match(/\{[\s\S]*?\}/);
-    if (!m) return SAFE;
+    if (!m) {
+      console.warn(JSON.stringify({
+        event: "trajectory_classify_unparsed",
+        ts: new Date().toISOString(),
+        label: "trajectory_classify",
+        finish_reason: completion.choices[0]?.finish_reason ?? null,
+        raw: raw.slice(0, 120),
+      }));
+      return SAFE;
+    }
     const json = JSON.parse(m[0]);
     const category = Number(json.category ?? 0);
     const level = String(json.level ?? "L0");

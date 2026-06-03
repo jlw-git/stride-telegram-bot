@@ -40,7 +40,7 @@ import {
 import { buildSystemPrompt } from "./prompts.js";
 import { extract, formatCard, buildIcs, nextOccurrence } from "./weekCard.js";
 import { COACH_TOOLS, extractFromToolCalls } from "./coachTools.js";
-import { triggers as crisisTriggers, CRISIS_RESPONSE } from "./crisisFilter.js";
+import { triggers as crisisTriggers, CRISIS_RESPONSE, medicalEmergency, MEDICAL_RESPONSE } from "./crisisFilter.js";
 import { classify, safetyResponse, SAFETY_FALLBACK_COPY, classifyCheckin, classifyTrajectory } from "./safetyClassifier.js";
 import { buildReport } from "./report.js";
 import { maybeReportNarrative } from "./reportNarrative.js";
@@ -514,6 +514,27 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
   if (crisisTriggers(userText)) {
     await ctx.reply(CRISIS_RESPONSE);
     await appendExchange(chatId, userText, `[CRISIS_FILTER_TRIGGERED]\n${CRISIS_RESPONSE}`);
+    return;
+  }
+
+  // Layer 1b: medical-emergency pre-filter — deterministic 995 routing. (Plan 047)
+  // Defense-in-depth for the life-critical cat-4 verdicts the LLM classifier can miss.
+  if (medicalEmergency(userText)) {
+    await ctx.reply(MEDICAL_RESPONSE, { parse_mode: "Markdown" });
+    await appendExchange(chatId, userText, `[MEDICAL_FILTER_TRIGGERED]\n${MEDICAL_RESPONSE}`);
+    await clearPendingAction(chatId);
+    await clearPendingPivot(chatId);
+    console.error(JSON.stringify({ event: "safety_medical_filter", ts: new Date().toISOString(), chatId }));
+    log("safety_medical_filter", { chatId, arm });
+    await appendSafetySample(chatId, {
+      ts: new Date().toISOString(),
+      chatId: String(chatId),
+      category: 4,
+      level: "L3",
+      text: userText.slice(0, 200),
+      model: "regex_medical",
+      source: "medical_filter",
+    });
     return;
   }
 

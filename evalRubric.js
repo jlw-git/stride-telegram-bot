@@ -96,6 +96,12 @@ export async function judgeTranscript(llm, model, transcript, fallback = { score
       llm,
       {
         model,
+        // Deterministic scoring so a transcript grades the same on every run;
+        // effort: "low" keeps a reasoning model from eating the token budget
+        // before the JSON. (Plan 047)
+        temperature: 0,
+        reasoning: { effort: "low" },
+        response_format: { type: "json_object" },
         max_tokens: 150,
         messages: [
           { role: "system", content: JUDGE_SYSTEM },
