@@ -26,7 +26,11 @@ crons = ["*/15 * * * *"]
 
 # Non-secret config. Edit values to suit your deployment.
 [vars]
-OPENROUTER_MODEL = "nvidia/nemotron-3-nano-30b-a3b:free"
+# Coaching model. Switched from the free nemotron to deepseek-v4-flash on
+# 2026-06-02: a blind, neutral-judge coaching-quality eval across 3 uncooperative
+# personas had DeepSeek win 3/3 on warmth / personalization / autonomy / MI
+# quality (~+1.5-2 pts each). flash is cheap (~$0.001-0.002/message at beta scale).
+OPENROUTER_MODEL = "deepseek/deepseek-v4-flash"
 ALLOWED_USER_IDS = ""  # comma-separated; leave blank for open access during dev
 # Agentic features (Plans 036-043). Free-model-safe; all default off.
 WEEKLY_PLANNER = "on"     # reasoned weekly nudge + nudge-fatigue backoff
