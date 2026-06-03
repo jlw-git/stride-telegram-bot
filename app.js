@@ -52,6 +52,23 @@ function log(event, data = {}) {
   console.log(JSON.stringify({ ts: new Date().toISOString(), event, ...data }));
 }
 
+function startChatActionLoop(ctx, action = "typing", intervalMs = 4_000) {
+  let stopped = false;
+  const send = () => {
+    if (stopped) return;
+    Promise.resolve(ctx.replyWithChatAction(action)).catch((err) => {
+      log("chat_action_error", { action, message: err?.message ?? String(err) });
+    });
+  };
+  send();
+  const timer = setInterval(send, intervalMs);
+  timer.unref?.();
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
+}
+
 // Turn an activity label into a safe, descriptive filename stem.
 // Examples: "15-min evening walk" → "15-min-evening-walk", "Morning yoga 🧘" → "morning-yoga".
 // Caps at 60 chars so the rendered filename stays readable on mobile. (Plan 010)
@@ -368,6 +385,7 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
       // Step 1: fast regex path. Step 2: LLM classifier if ambiguous (Plan 025).
       let completed = detectCompletion(userText);
       if (completed === null) {
+        await ctx.replyWithChatAction("typing").catch(() => {});
         completed = await classifyCheckin(userText, llm, safetyModel || model);
       }
       if (completed !== null) {
@@ -538,6 +556,8 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
     return;
   }
 
+  await ctx.replyWithChatAction("typing").catch(() => {});
+
   // Layer 2: LLM safety classifier — catches signals Layer 1 misses. (Plan 023)
   // ⚠️  Taxonomy requires clinician review before external pilot (PRD §5.7).
   // Uses SAFETY_MODEL when configured (Plan 030), otherwise falls back to the
@@ -648,10 +668,9 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
     }
   }
 
-  await ctx.replyWithChatAction("typing");
-
   let assistantText = "";
   let coachMessage = null;
+  const stopTyping = startChatActionLoop(ctx);
   try {
     const system = await buildSystemPrompt(chatId, { toolMode, userText, retrieval: features.retrieval });
     const params = {
@@ -703,6 +722,8 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
       await ctx.reply("Hmm, my line went quiet for a sec 🌿 Mind trying that again in a moment?");
     }
     return;
+  } finally {
+    stopTyping();
   }
 
   const hasToolCalls = (coachMessage?.tool_calls?.length || 0) > 0;

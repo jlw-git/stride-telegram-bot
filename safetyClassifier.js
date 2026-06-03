@@ -75,7 +75,7 @@ export async function classify(text, llm, model) {
         { role: "system", content: CLASSIFY_SYSTEM },
         { role: "user", content: text.slice(0, 500) },
       ],
-    }, { label: "safety_classify" });
+    }, { label: "safety_classify", timeoutMs: 6_000, maxElapsedMs: 10_000 });
     const raw = completion.choices[0]?.message?.content?.trim() ?? "";
     const m = raw.match(/\{[\s\S]*?\}/);
     if (!m) {
@@ -187,7 +187,7 @@ export async function classifyCheckin(text, llm, model) {
         { role: "system", content: CHECKIN_SYSTEM },
         { role: "user", content: text.slice(0, 300) },
       ],
-    }, { label: "checkin_classify" });
+    }, { label: "checkin_classify", timeoutMs: 6_000, maxElapsedMs: 10_000 });
     const raw = completion.choices[0]?.message?.content?.trim() ?? "";
     const m = raw.match(/\{[\s\S]*?\}/);
     if (!m) {
@@ -260,7 +260,7 @@ export async function classifyTrajectory(userTurns, llm, model) {
         { role: "system", content: TRAJECTORY_SYSTEM },
         { role: "user", content: joined.slice(0, 4000) },
       ],
-    }, { label: "trajectory_classify" });
+    }, { label: "trajectory_classify", timeoutMs: 6_000, maxElapsedMs: 10_000 });
     const raw = completion.choices[0]?.message?.content?.trim() ?? "";
     const m = raw.match(/\{[\s\S]*?\}/);
     if (!m) {

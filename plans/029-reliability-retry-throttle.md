@@ -1,7 +1,7 @@
 ---
 plan: 029
 title: OpenRouter retry/backoff + gentler error copy + per-chat snag throttle
-status: in progress
+status: done
 ---
 
 ## Context
@@ -30,6 +30,9 @@ errors only:
   block. Those are programmer/config errors — backoff hides them.
 - Bounded: max 2 retries (3 attempts total). Backoff `300ms → 900ms` with
   ±20% jitter. Total worst-case added latency ≈ 1.4s.
+- Bounded latency: each SDK request gets an explicit timeout and
+  `maxRetries: 0`; `llmRetry.js` owns retry policy so a hung upstream call
+  cannot inherit the SDK's 10-minute default.
 - Logs each retry with `event: "llm_retry"`, attempt #, status, model.
 
 Apply to all three LLM call sites:

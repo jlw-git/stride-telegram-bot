@@ -84,11 +84,12 @@ export default {
     setStorage(makeKvStorage(env.STRIDE_KV));
 
     // Idempotency: skip updates we've already processed.
+    let updateBody = null;
     let updateId = null;
     try {
       const cloned = request.clone();
-      const body = await cloned.json();
-      updateId = body?.update_id ?? null;
+      updateBody = await cloned.json();
+      updateId = updateBody?.update_id ?? null;
     } catch {
       // Malformed body — let webhookCallback handle/log it.
     }
@@ -106,8 +107,8 @@ export default {
     // Always return 200 to Telegram, even if the handler throws. Otherwise
     // Telegram retries the same update and we double-process replies that
     // already went out before the failure.
-    const bot = getBot(env);
     try {
+      const bot = getBot(env);
       return await webhookCallback(bot, "cloudflare-mod")(request);
     } catch (err) {
       console.error(JSON.stringify({
@@ -116,6 +117,25 @@ export default {
         message: err?.message,
         stack: err?.stack,
       }));
+      const chatId =
+        updateBody?.message?.chat?.id ??
+        updateBody?.callback_query?.message?.chat?.id ??
+        null;
+      if (chatId) {
+        try {
+          await getBot(env).api.sendMessage(
+            chatId,
+            "Hmm, my line went quiet for a sec 🌿 Mind trying that again in a moment?",
+          );
+        } catch (sendErr) {
+          console.error(JSON.stringify({
+            event: "webhook_error_fallback_failed",
+            update_id: updateId,
+            chat_id: chatId,
+            message: sendErr?.message,
+          }));
+        }
+      }
       return new Response("ok", { status: 200 });
     }
   },

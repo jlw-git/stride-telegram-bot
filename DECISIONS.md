@@ -880,3 +880,13 @@ Concretely:
 **Lesson (load-bearing):** an LLM safety classifier is non-deterministic and can fail-open *silently* — especially a reasoning model under a tight token cap. The reliable safety floor is the **deterministic regex layers** + token **headroom** + **observability** logging; the LLM is a best-effort supplement. **Still not pilot-ready** — the clinician taxonomy review (PRD §5.7) remains a hard prerequisite.
 
 **Outcome:** `scrapeRunning.js`, `clubs.js` added. `chatStore.js` extended with `readRunningCache`/`writeRunningCache`. `scheduler.js` extended with `maybeScrapeRunningEvents`. `eventScout.js` updated to route running/walking activities to cache. Plan 027.
+
+---
+
+### DT35: Bound LLM latency so one slow turn cannot freeze a chat
+
+**Context:** A real Telegram onboarding session showed the bot acknowledging a quick-reply tap (`✓ More energy`) but then not producing the next coaching message. The code already had a per-chat lock, which is correct for state consistency, but a long-hanging OpenRouter request held that lock; later user retries queued silently behind it. The OpenAI SDK also had a hidden 10-minute request timeout and its own retry layer, multiplying the stall beyond our `llmRetry.js` policy.
+
+**Decision:** `llmRetry.callWithRetry` is now the sole retry/timeout policy: it passes `{ timeout, maxRetries: 0 }` to the SDK, uses a default 15s per-request timeout with a 25s total deadline, and still retries only transient 408/429/5xx/network/timeout failures. Safety classifiers use shorter 6s / 10s limits because they fail open and must not block the coaching turn. The main conversation path starts and refreshes Telegram's typing indicator during model work. The Worker catch path sends a final fallback message when an unexpected webhook handler error would otherwise be acknowledged as HTTP 200 with no user-visible response.
+
+**Verification:** `scripts/verify-llm-retry.mjs` covers transient retry, non-retry 400s, timeout-shaped failures, retry exhaustion, and SDK request options (`maxRetries: 0`, bounded `timeout`).
