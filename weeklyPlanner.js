@@ -14,9 +14,52 @@ import { callWithRetry } from "./llmRetry.js";
 // backoff — the planner's hardest job is deciding NOT to message).
 export const MAX_UNANSWERED = 3;
 
+// Singapore public holidays (Plan 045). Lunar/Islamic-calendar dates are
+// approximate — VERIFY AND UPDATE ANNUALLY against MOM's gazette. Used only to
+// skip the weekly nudge on a holiday (people are off; a "plan your week" ping
+// reads oddly). A wrong date just mis-skips one nudge — low blast radius.
+export const SG_PUBLIC_HOLIDAYS = new Set([
+  "2026-01-01", // New Year's Day
+  "2026-02-17", "2026-02-18", // Chinese New Year
+  "2026-03-21", // Hari Raya Puasa (approx)
+  "2026-04-03", // Good Friday
+  "2026-05-01", // Labour Day
+  "2026-05-27", // Hari Raya Haji (approx)
+  "2026-06-01", // Vesak Day (approx)
+  "2026-08-09", "2026-08-10", // National Day (+ observed)
+  "2026-11-08", // Deepavali (approx)
+  "2026-12-25", // Christmas
+]);
+
+// True if `date` is a Singapore public holiday. Pure.
+export function isPublicHoliday(date, holidays = SG_PUBLIC_HOLIDAYS) {
+  const d = date instanceof Date ? date : new Date(date);
+  const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return holidays.has(key);
+}
+
+// Best-effort Singapore weather (Plan 045) via the free, key-less data.gov.sg
+// 2-hour forecast. Returns { wet } or null on any failure. `fetcher` injectable.
+export async function getWeather(fetcher = globalThis.fetch) {
+  if (!fetcher) return null;
+  try {
+    const res = await fetcher("https://api.data.gov.sg/v1/environment/2-hour-weather-forecast");
+    const data = await res.json();
+    const forecasts = data?.items?.[0]?.forecasts ?? [];
+    if (!forecasts.length) return null;
+    const wet = forecasts.some((f) => /rain|shower|thundery/i.test(f.forecast || ""));
+    return { wet };
+  } catch {
+    return null;
+  }
+}
+
 // Decide whether to send this week's nudge. Pure — caller supplies `now` and the
 // timing thresholds. Day/hour windowing stays in the scheduler.
-export function decideWeeklyNudge({ state, now, quietMs, cooldownMs, maxUnanswered = MAX_UNANSWERED }) {
+export function decideWeeklyNudge({ state, now, quietMs, cooldownMs, maxUnanswered = MAX_UNANSWERED, holiday = false }) {
+  // Public holiday → don't nudge (Plan 045). People are off; it reads oddly.
+  if (holiday) return { send: false, reason: "public_holiday" };
+
   const nowMs = now.getTime();
 
   const lastMsg = state.last_user_message_at ? Date.parse(state.last_user_message_at) : null;
@@ -38,7 +81,7 @@ const DEFAULT_OPENING = "Morning 🌿 Ready to plan this week's movement? Say hi
 
 // Pick a tone-appropriate opening from the activity summary + TTM stage.
 // summary shape matches getLedgerSummary: { completionRate, streak, lastActivity, gapDays } | null.
-export function chooseNudgeOpening({ profile = {}, summary = null }) {
+export function chooseNudgeOpening({ profile = {}, summary = null, weather = null }) {
   const stage = profile.ttmStage;
 
   // Early-stage users: curiosity, never "go plan your movement".
@@ -68,6 +111,15 @@ export function chooseNudgeOpening({ profile = {}, summary = null }) {
         message: "Morning 🌿 No pressure at all. Even a 10-minute walk counts — want to pick something small for this week?",
       };
     }
+  }
+
+  // Wet week (Plan 045) — lower-priority flavour, applied when no stronger
+  // ledger signal fired: frame around something rain can't derail.
+  if (weather && weather.wet) {
+    return {
+      intent: "weather_indoor",
+      message: "Morning 🌿 Looks like a wet week — want to line up something indoor-friendly so the rain can't get in the way?",
+    };
   }
 
   return { intent: "default", message: DEFAULT_OPENING };

@@ -206,7 +206,8 @@ export function timeToMinutes(text) {
   return h * 60 + min;
 }
 
-// Fit score: source quality + area proximity + time-of-day match + recency.
+// Fit score: source quality + area proximity + time-of-day match + recency +
+// TTM-stage fit (Plan 044).
 export function scoreCandidate(c, ctx = {}) {
   let s = c.source === "race" ? 100 : c.source === "club" ? 70 : 60;
 
@@ -226,7 +227,41 @@ export function scoreCandidate(c, ctx = {}) {
     else if (days <= 30) s += 8;
   }
 
+  // TTM fit (Plan 044): early-stage users want low-pressure, social options —
+  // favour curated clubs over competitive races; later-stage users can take on
+  // a race/challenge. A low recent confidence score nudges the same direction.
+  if (ctx.ttmStage === "Precontemplation" || ctx.ttmStage === "Contemplation" || (ctx.confidence != null && ctx.confidence < 5)) {
+    // Swing must exceed the race(100)/club(70) base gap to actually flip the
+    // preference toward the lower-pressure social option.
+    if (c.source === "club") s += 30;
+    if (c.source === "race") s -= 30;
+  } else if (ctx.ttmStage === "Action" || ctx.ttmStage === "Maintenance") {
+    if (c.source === "race") s += 10;
+  }
+
   return s;
+}
+
+// Live URL re-fetch (Plan 044): drop candidates whose link is provably dead
+// (404/410). Best-effort — a network error or timeout keeps the candidate
+// (we don't punish a flaky probe). `fetcher` is injectable for tests.
+export async function verifyUrlsLive(candidates, fetcher = globalThis.fetch, timeoutMs = 4000) {
+  if (!fetcher) return candidates;
+  const out = [];
+  for (const c of candidates) {
+    let alive = true;
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      const res = await fetcher(c.url, { method: "GET", redirect: "follow", signal: ctrl.signal });
+      clearTimeout(timer);
+      if (res && (res.status === 404 || res.status === 410)) alive = false;
+    } catch {
+      alive = true; // can't verify → keep (best-effort)
+    }
+    if (alive) out.push(c);
+  }
+  return out;
 }
 
 // Rank highest score first; earliest dated event breaks ties.
@@ -259,6 +294,8 @@ export async function findEvents(activity, location, llm, scoutModel, opts = {})
     location,
     nowMs,
     goalMinutes: opts.time != null ? timeToMinutes(opts.time) : null,
+    ttmStage: opts.ttmStage,         // Plan 044 — TTM-aware ranking
+    confidence: opts.confidence,
   };
 
   // Cache first (Plan 027) — cheap, works even when the scout is off.
@@ -272,8 +309,15 @@ export async function findEvents(activity, location, llm, scoutModel, opts = {})
   if (candidates.length === 0) return null;
 
   const valid = filterValid(candidates, nowMs, cutoffMs);
-  const deduped = dedupeCandidates(valid);
+  let deduped = dedupeCandidates(valid);
   if (deduped.length === 0) return null;
+
+  // Live URL re-fetch (Plan 044) — drop dead links before ranking. Gated to keep
+  // the cache path zero-latency by default; the bot enables it for the scout.
+  if (opts.verifyUrls) {
+    deduped = await verifyUrlsLive(deduped, opts.fetcher);
+    if (deduped.length === 0) return null;
+  }
 
   const best = formatEvent(rankCandidates(deduped, ctx)[0]);
   return isValidEventResponse(best) ? best : null;

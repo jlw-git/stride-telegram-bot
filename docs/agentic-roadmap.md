@@ -48,7 +48,7 @@ Turn the single web-search call in [`eventScout.js`](../eventScout.js) into a
 multi-step researcher: query multiple sources (HPB, ActiveSG, OnePA, running.sg,
 club pages), *verify* each event still exists and is in-window, dedupe, and rank
 by fit (distance, time-of-day match, TTM stage / confidence). Downstream of the
-Week Card, so a miss is harmless. → *plan TBD.*
+Week Card, so a miss is harmless. → **Plan 037** (TTM/URL refinements in 044).
 
 **F6 · Offline eval + safety-review agents** *(parallel track, dev-time)*
 An eval agent that generates synthetic conversations, grades them against the
@@ -57,7 +57,8 @@ behavioural-science rubric, and proposes `SOUL.md` / prompt refinements
 A safety-review agent that clusters `safety_samples.jsonl`, flags emerging risk
 patterns, and drafts the clinician packet
 ([`docs/clinician-review-packet.md`](clinician-review-packet.md)). Zero real-time
-risk — the safest place to be aggressively agentic. → *plan TBD.*
+risk — the safest place to be aggressively agentic. → **Plan 039** (safety-review)
++ **Plan 043** (eval agent).
 
 ### Tier 2 — high value, needs guardrails
 
@@ -67,18 +68,18 @@ the ledger, TTM trajectory, recent confidence, weather, and public holidays to
 decide *whether* to reach out, *when*, and *with what opening* — replacing the
 blunt "quiet ≥7d" rule in [`scheduler.js`](../scheduler.js). **Ablation-gated**:
 Arm C stays nudge-free as control, giving a built-in A/B on whether the planner
-actually improves adherence. Its hardest job is deciding *not* to message. → *plan TBD.*
+actually improves adherence. Its hardest job is deciding *not* to message. → **Plan 038** (weather/holiday inputs in 045).
 
 **F4 · Long-term memory agent**
 `MEMORY.md` is truncated to ~20 exchanges and the daily archives are dead weight
 today. An agent that periodically distils archives into durable `USER.md` facts,
 and retrieves the *right* past moment at the *right* time. Personalization that
-compounds. → *plan TBD.*
+compounds. → **Plan 040** + retrieval **042** (archive consolidation in 046).
 
 **F5 · Narrative GP report agent**
 [`report.js`](../report.js) emits a templated PDF. An agent could write a short
 clinical narrative for the Healthier SG check-in, with the deterministic stats
-table kept as ground truth and the prose human-reviewable before send. → *plan TBD.*
+table kept as ground truth and the prose human-reviewable before send. → **Plan 041**.
 
 ### Tier 3 — stays rules / human-led (explicitly *not* agentic)
 
@@ -110,6 +111,9 @@ table kept as ground truth and the prose human-reviewable before send. → *plan
 | F5 | Narrative GP report agent | 2 | `plans/041-report-narrative-agent.md` | ✅ Built & verified |
 | F4b | Memory retrieval (lexical, over archives) | 2 | `plans/042-memory-retrieval.md` | ✅ Built & verified |
 | F6b | Conversation eval agent (dev-time grader) | 1 (parallel) | `plans/043-eval-agent.md` | ✅ Built & verified |
+| — | F2 refinement: TTM ranking + live URL re-fetch | — | `plans/044-event-scout-refinements.md` | ✅ Built & verified |
+| — | F3 refinement: weather + public-holiday inputs | — | `plans/045-planner-weather-holiday.md` | ✅ Built & verified |
+| — | F4 refinement: consolidate historical archives | — | `plans/046-archive-consolidation.md` | ✅ Built & verified |
 
 Legend: ⬜ not started · 📝 planned · 🚧 in progress · ✅ shipped.
 
@@ -124,8 +128,6 @@ proposals) are future work, not part of this roadmap.
 free models that do: `openai/gpt-oss-20b:free`, `z-ai/glm-4.5-air:free`. Enable
 with `COACH_TOOLCALLS=on` + a verified `OPENROUTER_MODEL`. See [DT25](../DECISIONS.md).
 
-**How plans get created:** foundation-first, one at a time. F1 has its full plan
-now; F2–F6 carry one-paragraph sketches above and get their detailed
-`plans/NNN-*.md` when their turn comes — writing them in full now would be
-speculative, since the tool-calling substrate (F1) changes what they build on.
-Update this table's Status / Plan columns as each lands.
+**History:** built foundation-first, one plan at a time (036 → 043), each shipped
+with its own offline verification suite. Post-completion refinements (event-scout
+TTM/URL, planner weather/holiday, archive consolidation) land as plans 044–046.

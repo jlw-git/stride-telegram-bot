@@ -851,4 +851,18 @@ Concretely:
 
 **Phase 4 complete:** F1–F6 plus all deferred sub-items (F4b, F6b, conversational-narrative) are shipped. Nine offline suites, 215 assertions; eight feature flags, all off by default.
 
+---
+
+### DT33: Post-completion refinements + event scout activated (Plans 044–046)
+
+**Context:** Three per-feature refinements were explicitly deferred when F2/F3/F4 shipped; plus the event scout had never been turned on (its default `EVENT_SCOUT_MODEL` pointed at a now-dead model, so the web path was silently non-functional).
+
+**Decision:**
+- **Plan 044 (F2 scout):** TTM/confidence-aware ranking — early stages (or recent confidence <5) favour curated clubs (+30) over competitive races (−30); later stages boost races. Plus **live URL re-fetch** (`verifyUrlsLive`) dropping 404/410 links, best-effort (network error keeps the candidate), gated by `opts.verifyUrls` and enabled by the bot.
+- **Plan 045 (F3 planner):** skip the weekly nudge on a Singapore public holiday (`isPublicHoliday`, hardcoded 2026 set — verify annually); best-effort SG weather via data.gov.sg → a `weather_indoor` opening on a wet week (lower priority than ledger signals).
+- **Plan 046 (F4 memory):** `consolidateArchives` folds historical `memory/YYYY-MM-DD.md` files into durable Notes, bounded to `maxDays` per run and tracked via `archives_consolidated_through`.
+- **Event scout on:** `EVENT_SCOUT_MODEL = perplexity/sonar` (verified working 2026-06-02 — real web search, ~$0.005/call, fires only after a Week Card on a cache miss).
+
+**Verification:** all 9 suites green — 236 assertions (+21). Deployed to production.
+
 **Outcome:** `scrapeRunning.js`, `clubs.js` added. `chatStore.js` extended with `readRunningCache`/`writeRunningCache`. `scheduler.js` extended with `maybeScrapeRunningEvents`. `eventScout.js` updated to route running/walking activities to cache. Plan 027.

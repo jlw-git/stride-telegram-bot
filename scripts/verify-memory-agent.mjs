@@ -5,10 +5,10 @@
 //
 // Usage:  node scripts/verify-memory-agent.mjs
 
-import { parseFactsResponse, mergeFacts, consolidateMemory } from "../memoryAgent.js";
-import { setStorage } from "../storage.js";
+import { parseFactsResponse, mergeFacts, consolidateMemory, consolidateArchives } from "../memoryAgent.js";
+import { setStorage, storage } from "../storage.js";
 import { fsStorage } from "../fsStorage.js";
-import { ensureChat, appendExchange, readNotes, writeNotes } from "../chatStore.js";
+import { ensureChat, appendExchange, readNotes, writeNotes, readState } from "../chatStore.js";
 
 setStorage(fsStorage);
 
@@ -114,6 +114,19 @@ try {
   // Absent model → distil returns [] → no_new_facts.
   const noModel = await consolidateMemory(TMP, mockLlm("x"), null, { minChars: 50 });
   check("absent model → no_new_facts", noModel.reason, "no_new_facts");
+
+  // ---- consolidateArchives (Plan 046) -------------------------------------
+  console.log("\nconsolidateArchives — fold historical archives into Notes:");
+  check("no archives → reason no_archives", (await consolidateArchives(TMP, mockLlm("[]"), "m")).reason, "no_archives");
+
+  await storage().write(`${TMP}/memory/2026-05-01.md`, "## 2026-05-01 18:00\n**User:** I always run at MacRitchie on Sundays\n\n**Stride:** Nice.\n");
+  await storage().write(`${TMP}/memory/2026-05-08.md`, "## 2026-05-08 18:00\n**User:** I prefer mornings before work\n\n**Stride:** Got it.\n");
+  const arc = await consolidateArchives(TMP, mockLlm('["runs at MacRitchie on Sundays", "prefers mornings"]'), "m");
+  check("archives consolidated", arc.consolidated, true);
+  check("processed both archive days", arc.processed, 2);
+  check("archive facts written to Notes", (await readNotes(TMP)).includes("runs at MacRitchie on Sundays"), true);
+  check("state stamped through newest archive date", (await readState(TMP)).archives_consolidated_through, "2026-05-08");
+  check("second run → up_to_date (no reprocessing)", (await consolidateArchives(TMP, mockLlm('["x"]'), "m")).reason, "up_to_date");
 } finally {
   try {
     const { rm } = await import("node:fs/promises");

@@ -506,6 +506,7 @@ const EMPTY_STATE = () => ({
   last_snag_at: null,           // last user-facing LLM-error reply timestamp (Plan 029)
   l3_turn_count: 0,             // L0 turns since the last Layer 3 trajectory check (Plan 032)
   last_memory_consolidation_at: null, // last memory-agent consolidation (Plan 040)
+  archives_consolidated_through: null, // newest archive date folded into Notes (Plan 046)
 });
 
 export async function readState(chatId) {
@@ -554,6 +555,14 @@ export async function markWeeklyNudgeSent(chatId) {
 export async function markMemoryConsolidated(chatId) {
   const state = await readState(chatId);
   state.last_memory_consolidation_at = new Date().toISOString();
+  await writeState(chatId, state);
+}
+
+// Record the newest archive date whose contents have been folded into Notes
+// (Plan 046), so later runs skip already-processed days.
+export async function markArchivesConsolidated(chatId, throughDate) {
+  const state = await readState(chatId);
+  state.archives_consolidated_through = throughDate;
   await writeState(chatId, state);
 }
 

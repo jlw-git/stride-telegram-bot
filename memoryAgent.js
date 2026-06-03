@@ -8,7 +8,7 @@
 // distil step that fails safe to "no new facts". Gated behind MEMORY_AGENT.
 
 import { callWithRetry } from "./llmRetry.js";
-import { readMemory, readNotes, writeNotes, markMemoryConsolidated } from "./chatStore.js";
+import { readMemory, readNotes, writeNotes, markMemoryConsolidated, readArchives, readState, markArchivesConsolidated } from "./chatStore.js";
 
 const MAX_NEW_FACTS = 6;
 const MAX_FACT_CHARS = 100;
@@ -124,4 +124,31 @@ export async function consolidateMemory(chatId, llm, model, opts = {}) {
   const merged = mergeFacts(existing, newFacts, opts.maxNotes ?? DEFAULT_MAX_NOTES);
   await writeNotes(chatId, merged);
   return { consolidated: true, added: merged.length - existing.length, total: merged.length };
+}
+
+// Fold historical daily-archive files into durable Notes (Plan 046). Processes
+// up to `maxDays` of not-yet-consolidated archives per run (newest tracked in
+// state), so a long history doesn't all distil at once.
+export async function consolidateArchives(chatId, llm, model, opts = {}) {
+  const maxDays = opts.maxDays ?? 5;
+  const archives = await readArchives(chatId); // newest-first [{ date, text }]
+  if (!archives.length) return { consolidated: false, reason: "no_archives" };
+
+  const state = await readState(chatId);
+  const through = state.archives_consolidated_through || "";
+  const fresh = archives.filter((a) => a.date && a.date > through).slice(0, maxDays);
+  if (!fresh.length) return { consolidated: false, reason: "up_to_date" };
+
+  const text = fresh.map((a) => a.text).join("\n\n").slice(0, MEMORY_INPUT_CHARS * 2);
+  const existing = await readNotes(chatId);
+  const newFacts = await distillFacts(llm, model, { memoryText: text, existingFacts: existing });
+
+  const newest = fresh.map((a) => a.date).sort().pop();
+  await markArchivesConsolidated(chatId, newest);
+
+  if (newFacts.length === 0) return { consolidated: false, reason: "no_new_facts", processed: fresh.length };
+
+  const merged = mergeFacts(existing, newFacts, opts.maxNotes ?? DEFAULT_MAX_NOTES);
+  await writeNotes(chatId, merged);
+  return { consolidated: true, processed: fresh.length, added: merged.length - existing.length, total: merged.length };
 }

@@ -44,6 +44,9 @@ REPORT_NARRATIVE = "on"   # plain-English GP summary alongside the report PDF
 # with 0 false positives. Still NOT pilot-ready — clinician review (§5.7) and the
 # remaining misses (medical emergency, safeguarding) must be addressed.
 SAFETY_MODEL = "deepseek/deepseek-v4-pro"
+# Event scout web-search model (Plans 026/031/044). perplexity/sonar verified
+# working 2026-06-02; fires only after a Week Card on a cache miss (~$0.005/call).
+EVENT_SCOUT_MODEL = "perplexity/sonar"
 
 # Structured logs visible in dashboard and via `wrangler tail`. (Plan 015)
 [observability]

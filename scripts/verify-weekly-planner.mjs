@@ -6,7 +6,7 @@
 //
 // Usage:  node scripts/verify-weekly-planner.mjs
 
-import { decideWeeklyNudge, chooseNudgeOpening, composeNudge, MAX_UNANSWERED } from "../weeklyPlanner.js";
+import { decideWeeklyNudge, chooseNudgeOpening, composeNudge, MAX_UNANSWERED, isPublicHoliday, getWeather } from "../weeklyPlanner.js";
 
 let passed = 0;
 let failed = 0;
@@ -102,6 +102,31 @@ check(
   chooseNudgeOpening({ profile: {}, summary: { streak: 4, gapDays: 1, completionRate: 1 } }).message.includes("4 weeks"),
   true,
 );
+
+// ---- weather + public holiday (Plan 045) ----------------------------------
+console.log("\nisPublicHoliday + weather:");
+check("New Year is a holiday", isPublicHoliday(new Date("2026-01-01T09:00:00")), true);
+check("a normal Monday is not", isPublicHoliday(new Date("2026-06-15T09:00:00")), false);
+check(
+  "holiday → decideWeeklyNudge skips (public_holiday)",
+  decideWeeklyNudge({ state: { last_user_message_at: iso(30 * DAY) }, now: NOW, quietMs: QUIET, cooldownMs: COOLDOWN, holiday: true }).reason,
+  "public_holiday",
+);
+check(
+  "wet week → weather_indoor opening (when no stronger signal)",
+  chooseNudgeOpening({ profile: { ttmStage: "Action" }, summary: { streak: 0, gapDays: 3, completionRate: 0.9 }, weather: { wet: true } }).intent,
+  "weather_indoor",
+);
+check(
+  "streak still beats weather",
+  chooseNudgeOpening({ profile: { ttmStage: "Action" }, summary: { streak: 3, gapDays: 1, completionRate: 1 }, weather: { wet: true } }).intent,
+  "celebrate_streak",
+);
+const wetFetch = async () => ({ json: async () => ({ items: [{ forecasts: [{ forecast: "Thundery Showers" }, { forecast: "Cloudy" }] }] }) });
+const dryFetch = async () => ({ json: async () => ({ items: [{ forecasts: [{ forecast: "Partly Cloudy" }, { forecast: "Fair" }] }] }) });
+check("getWeather parses rain → wet", (await getWeather(wetFetch)).wet, true);
+check("getWeather parses dry → not wet", (await getWeather(dryFetch)).wet, false);
+check("getWeather network error → null", await getWeather(async () => { throw new Error("x"); }), null);
 
 // ---- composeNudge — LLM polish with safe fallback -------------------------
 console.log("\ncomposeNudge — LLM opening or fallback:");

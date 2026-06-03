@@ -816,7 +816,11 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
 
     // HPB/OnePA event suggestion (Plan 026) — fires after Week Card delivery.
     // Uses a web-search-capable scout model; silently skipped if unavailable.
-    const eventSuggestion = await findEvents(card.activity, card.location, llm, scoutModel, { time: card.time });
+    const eventSuggestion = await findEvents(card.activity, card.location, llm, scoutModel, {
+      time: card.time,
+      ttmStage: profile.ttmStage, // Plan 044 — TTM-aware ranking
+      verifyUrls: true,           // Plan 044 — drop dead links
+    });
     if (eventSuggestion) {
       await ctx.reply(
         `There's also a group option nearby if you'd like company 🌿\n\n${eventSuggestion}`,

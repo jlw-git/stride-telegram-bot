@@ -17,6 +17,7 @@ import {
   rankCandidates,
   formatEvent,
   findEvents,
+  verifyUrlsLive,
 } from "../eventScout.js";
 
 let passed = 0;
@@ -101,6 +102,25 @@ const raceFit = { source: "race", location: "City", timeText: "Sat 6:30am", date
 check("race + area + time + soon = 165", scoreCandidate(raceFit, ctx), 100 + 30 + 20 + 15);
 check("club base alone = 70", scoreCandidate({ source: "club", location: "X" }, {}), 70);
 check("llm base alone = 60", scoreCandidate({ source: "llm", location: "X" }, {}), 60);
+
+// ---- TTM-aware scoring (Plan 044) -----------------------------------------
+console.log("\nscoreCandidate — TTM fit:");
+const race = { source: "race", location: "", timeText: "", dateMs: null };
+const club = { source: "club", location: "", timeText: "", dateMs: null };
+check("early stage: club scored above race", scoreCandidate(club, { ttmStage: "Contemplation" }) > scoreCandidate(race, { ttmStage: "Contemplation" }), true);
+check("low confidence behaves like early stage (club > race)", scoreCandidate(club, { confidence: 3 }) > scoreCandidate(race, { confidence: 3 }), true);
+check("action stage: race gets a boost over base", scoreCandidate(race, { ttmStage: "Action" }), 110);
+check("no stage: race base unchanged", scoreCandidate(race, {}), 100);
+
+// ---- verifyUrlsLive (Plan 044) --------------------------------------------
+console.log("\nverifyUrlsLive — drop dead links:");
+const cand = (url) => ({ source: "llm", name: "E", url, location: "X", dateStr: "soon", emoji: "🏃" });
+const mockFetch = async (url) => ({ status: url.includes("dead") ? 404 : 200 });
+const filtered = await verifyUrlsLive([cand("https://live.test"), cand("https://dead.test"), cand("https://ok.test")], mockFetch);
+check("404 dropped, 200s kept", filtered.map((c) => c.url), ["https://live.test", "https://ok.test"]);
+const throwFetch = async () => { throw new Error("network"); };
+check("network error → candidate kept (best-effort)", (await verifyUrlsLive([cand("https://x.test")], throwFetch)).length, 1);
+check("410 also dropped", (await verifyUrlsLive([cand("https://gone.test")], async () => ({ status: 410 }))).length, 0);
 
 // ---- rankCandidates -------------------------------------------------------
 console.log("\nrankCandidates — ordering + tiebreak:");

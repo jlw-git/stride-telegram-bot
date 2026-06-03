@@ -31,8 +31,8 @@ import {
   readRunningCache,
   writeRunningCache,
 } from "./chatStore.js";
-import { decideWeeklyNudge, chooseNudgeOpening, composeNudge, MAX_UNANSWERED } from "./weeklyPlanner.js";
-import { consolidateMemory } from "./memoryAgent.js";
+import { decideWeeklyNudge, chooseNudgeOpening, composeNudge, MAX_UNANSWERED, isPublicHoliday, getWeather } from "./weeklyPlanner.js";
+import { consolidateMemory, consolidateArchives } from "./memoryAgent.js";
 import { maybeReportNarrative } from "./reportNarrative.js";
 
 // Memory agent (Plan 038/040): consolidate a chat's log into durable USER.md
@@ -154,6 +154,9 @@ async function maybeConsolidateMemory(chatId, state, now, mem) {
     if (res.consolidated || res.reason !== "insufficient_memory") {
       log("memory_consolidated", { chatId, ...res });
     }
+    // Fold any not-yet-processed historical archives into Notes too (Plan 046).
+    const arc = await consolidateArchives(chatId, mem.llm, mem.model);
+    if (arc.consolidated) log("archives_consolidated", { chatId, ...arc });
   } catch (err) {
     log("memory_consolidate_error", { chatId, error: err.message });
   }
@@ -266,13 +269,15 @@ async function maybeFireWeeklyNudge(bot, chatId, state, now, arm, profile, plann
       quietMs: NUDGE_MIN_QUIET_MS,
       cooldownMs: NUDGE_COOLDOWN_MS,
       maxUnanswered: MAX_UNANSWERED,
+      holiday: isPublicHoliday(now), // Plan 045
     });
     if (!decision.send) {
       log("weekly_nudge_skipped", { chatId, reason: decision.reason, arm });
       return;
     }
     const summary = await getLedgerSummary(chatId, 28);
-    const { intent, message: fallback } = chooseNudgeOpening({ profile, summary });
+    const weather = await getWeather().catch(() => null); // Plan 045 — best-effort
+    const { intent, message: fallback } = chooseNudgeOpening({ profile, summary, weather });
     const message = await composeNudge(planner.llm, planner.model, { intent, summary, profile }, fallback);
     await bot.api.sendMessage(chatId, message);
     await markWeeklyNudgeSent(chatId);
