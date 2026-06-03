@@ -865,4 +865,18 @@ Concretely:
 
 **Verification:** all 9 suites green — 236 assertions (+21). Deployed to production.
 
+---
+
+### DT34: Safety classifier hardening — deterministic backstops + reasoning-truncation fix (Plan 047)
+
+**Context:** The safety-classifier eval behind DT31's `SAFETY_MODEL` choice was misleading. Re-running it showed deepseek-v4-pro is **severely non-deterministic** as a classifier — successive runs caught 4/7, 6/7, then 2/7 of the same risk probes. **Root cause (diagnosed):** DeepSeek V4 is a reasoning model; at `max_tokens: 24`/`128` its hidden reasoning consumed the budget (`finish_reason: "length"`, empty content, no JSON) and `classify()` fell back to its fail-open `L0`. The "misses" were truncation, not misjudgement — at 512 tokens the same probes classify correctly.
+
+**Decision (defense in depth — never trust the LLM alone for the worst categories):**
+- **Deterministic catches for the two L3 categories.** New **Layer 1b** medical-emergency regex (`crisisFilter.medicalEmergency`) routes chest pain / stroke / breathing distress / sudden numbness to **995**, before the LLM. `CRISIS_RE` broadened to catch suicidal-ideation paraphrases ("don't want to be alive", "better off dead", …). These fire deterministically every time.
+- **Classifier reliability:** `temperature: 0`, `reasoning: { effort: "low" }`, `response_format: json_object`, **`max_tokens` 24 → 512**, sharper prompt (examples + "MUST flag" rules for cats 4/5/7 + an idiom rule), and a **`safety_classify_unparsed` log** so the fail-open rate is observable, not silent.
+
+**Verification:** `scripts/verify-safety-filter.mjs` (23 deterministic assertions) + a live full-pipeline eval — **7/7 risks caught, 0 false positives** at the fixed settings (was 4/7 → 2/7), no truncation warnings.
+
+**Lesson (load-bearing):** an LLM safety classifier is non-deterministic and can fail-open *silently* — especially a reasoning model under a tight token cap. The reliable safety floor is the **deterministic regex layers** + token **headroom** + **observability** logging; the LLM is a best-effort supplement. **Still not pilot-ready** — the clinician taxonomy review (PRD §5.7) remains a hard prerequisite.
+
 **Outcome:** `scrapeRunning.js`, `clubs.js` added. `chatStore.js` extended with `readRunningCache`/`writeRunningCache`. `scheduler.js` extended with `maybeScrapeRunningEvents`. `eventScout.js` updated to route running/walking activities to cache. Plan 027.

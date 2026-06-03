@@ -3,8 +3,11 @@
 // (especially on weaker free-tier models) can never leave a distressed user
 // without verified SG resources.
 //
-// Ported verbatim from stride-prototype/index.html:2135. Keep the regex and
-// response text in sync with the web app and PRD §5.10.
+// Originally ported from stride-prototype/index.html:2135. Plan 047 DIVERGED
+// from the web app: CRISIS_RE was broadened to catch suicidal-ideation
+// paraphrases, and a separate medical-emergency pre-filter (Layer 1b) was added
+// — both deterministic backstops for risks the LLM classifier missed. See
+// PRD §5.7 and DECISIONS DT34. No longer kept in lock-step with the web app.
 
 // Broadened (Plan 047) to catch common suicidal-ideation paraphrases the
 // original keyword set missed (e.g. "don't want to be alive", "better off dead")

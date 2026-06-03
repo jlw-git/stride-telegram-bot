@@ -121,10 +121,14 @@ State is plain per-chat files ([`chatStore.js`](chatStore.js)):
 
 ## Cross-cutting systems
 
-- **Defense-in-depth safety** — L1 regex (fail-closed) → L2 per-message LLM
-  classifier → L3 trajectory LLM classifier. The LLM layers **fail open** (errors
-  → safe), so a model outage never blocks users. Taxonomy detail lives in
-  [PRD §5 safety architecture](PRD.md) and [`safetyClassifier.js`](safetyClassifier.js).
+- **Defense-in-depth safety** — L1 crisis regex → **L1b medical-emergency regex
+  (995)** → L2 per-message LLM classifier → L3 trajectory LLM classifier. The two
+  deterministic regex layers (L1/L1b) are the reliable floor for the L3
+  (life-critical) categories; the LLM layers **fail open** (errors/no-JSON →
+  safe, now logged) and are best-effort — they were found *non-deterministic*
+  (Plan 047 / DT34), so they supplement rather than replace the regex backstops.
+  Taxonomy + the reliability finding live in
+  [PRD §5.7](PRD.md) and [`safetyClassifier.js`](safetyClassifier.js).
 - **Ablation arms (A/B/C)** — a deterministic hash of `chatId` assigns each user
   an arm: **A** full TTM-adaptive coaching + nudges, **B** TTM logged but not
   applied (control), **C** TTM applied but no proactive nudges. Every ledger

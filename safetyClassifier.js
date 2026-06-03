@@ -15,6 +15,13 @@
 //   - Model is injected by the caller. The Worker passes SAFETY_MODEL when set,
 //     otherwise the coaching model. Production should run a paid model here
 //     (Plan 030 / PRD §5.7).
+//   - Determinism + headroom (Plan 047): the verdict call is pinned
+//     (temperature 0, json_object) with max_tokens 512 + reasoning effort:low.
+//     A reasoning model under a tight cap truncates before emitting JSON and
+//     silently fails open — so the no-JSON rate is logged, and the two
+//     life-critical (L3) categories also have deterministic regex backstops in
+//     crisisFilter.js (acute SI paraphrases + medical emergency). The LLM is a
+//     best-effort layer; it is demonstrably non-deterministic (DT34).
 
 import { callWithRetry } from "./llmRetry.js";
 
