@@ -596,6 +596,12 @@ export async function consumePendingChoice(chatId, turn, index) {
   return choice;
 }
 
+export async function clearPendingChoices(chatId) {
+  const state = await readState(chatId);
+  state.pending_choices = [];
+  await writeState(chatId, state);
+}
+
 export async function setPendingAction(chatId, action) {
   const state = await readState(chatId);
   state.pending_action = action;

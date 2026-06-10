@@ -178,7 +178,8 @@ ${lang}
 
 When you detect a shift in the user's readiness stage, emit on its own line (stripped from visible reply):
 [TTM: Contemplation]   (or Precontemplation, Preparation, Action, Maintenance)
-Use at most once per session, only when confident. Stage can only advance — never regress.`;
+Use at most once per session, only when confident. Stage can only advance — never regress.
+Do not emit Action or Maintenance just because a new user schedules their first Stride goal; first-time planning is preparation, not evidence of an established action habit.`;
 }
 
 function formatLedgerSummary(ledger) {

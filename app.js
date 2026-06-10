@@ -22,6 +22,7 @@ import {
   setPendingAction,
   clearPendingAction,
   setPendingChoices,
+  clearPendingChoices,
   consumePendingChoice,
   setPendingPivot,
   clearPendingPivot,
@@ -253,7 +254,7 @@ const AUTOREPORT_MENU = () =>
 
 // ICS caption that combines the Week Card details with the "All set" CTA,
 // so the single document message carries everything the user needs.
-function cardCaption(card) {
+function cardCaption(card, preface = "") {
   const lines = [
     "🌿 *Your week ahead*",
     "",
@@ -269,7 +270,9 @@ function cardCaption(card) {
     "All set. Tap to save to your calendar — it comes with a 30-min reminder.",
     "Message me after your activity, or when you're ready for next week.",
   );
-  return lines.join("\n");
+  const body = lines.join("\n");
+  const lead = String(preface || "").trim();
+  return lead ? `${lead}\n\n${body}` : body;
 }
 
 const START_MESSAGE =
@@ -365,6 +368,10 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
   const arm = profile.ablationArm;
 
   const state = await readState(chatId);
+  if (state.pending_choices?.length) {
+    await clearPendingChoices(chatId);
+    state.pending_choices = [];
+  }
 
   // pending_action dispatch — handles profile edits and multi-turn flows.
   // Each case either returns early (no LLM call) or breaks (continues to LLM).
@@ -845,13 +852,15 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
       const slug = slugifyActivity(card.activity);
       const filename = scheduledDate ? `${slug}-${scheduledDate}.ics` : `${slug}.ics`;
       await ctx.replyWithDocument(new InputFile(ics, filename), {
-        caption: cardCaption(card),
+        caption: cardCaption(card, cleaned),
         parse_mode: "Markdown",
       });
     } else {
       // No ICS (unparseable day/time) — send card as text with the CTA.
       await ctx.reply(
-        formatCard(card) + "\n\nAll set. Message me after your activity, or when you're ready for next week.",
+        (cleaned ? `${cleaned}\n\n` : "") +
+          formatCard(card) +
+          "\n\nAll set. Message me after your activity, or when you're ready for next week.",
         { parse_mode: "Markdown" },
       );
     }
