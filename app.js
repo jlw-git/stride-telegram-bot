@@ -289,6 +289,10 @@ const PROFILE_MENU = () =>
     .row()
     .text("Done", "profile_done");
 
+const ACTIVITY_CHOICES = ["Walking", "Yoga", "Running", "Swimming", "Cycling", "Gym"];
+const MOTIVATION_CHOICES = ["Better sleep", "More energy", "Less stress", "Mood / clarity", "Skip for now"];
+const CAPACITY_CHOICES = ["Packed week", "Some room", "Pretty open"];
+
 function formatProfile(profile) {
   const interests = profile.interests.length ? profile.interests.join(", ") : "(none yet)";
   return [
@@ -317,6 +321,120 @@ async function applyPendingEdit(chatId, action, text) {
   await writeUserProfile(chatId, current);
   await clearPendingAction(chatId);
   return current;
+}
+
+function buttonMemoryText(text, labels) {
+  return [
+    text,
+    "",
+    ...labels.map((label) => `[BTN: ${label}]`),
+  ].join("\n");
+}
+
+async function replyWithChoices(ctx, chatId, text, labels) {
+  const turn = await setPendingChoices(chatId, labels);
+  const keyboard = new InlineKeyboard();
+  labels.forEach((label, i) => keyboard.text(label, `pick:${turn}:${i}`).row());
+  await ctx.reply(text, { reply_markup: keyboard });
+}
+
+const GREETING_RE = /^(hi|hello|hey|yo|start|\/start|hiya|helo|hihi)[\s!.]*$/i;
+const NON_NAME_RE = /^(ok|okay|k|thanks?|thank you|try again|again|yes|yep|yeah|sure)[\s!.]*$/i;
+
+function isProbablyName(text) {
+  const t = String(text || "").trim();
+  if (!t || t.length > 60) return false;
+  if (GREETING_RE.test(t) || NON_NAME_RE.test(t)) return false;
+  if (/[?]|\b(what|where|when|why|how)\b/i.test(t)) return false;
+  return true;
+}
+
+async function maybeHandleOnboardingDeterministically(ctx, chatId, userText, profile) {
+  const text = String(userText || "").trim();
+
+  if (!profile.name) {
+    if (!isProbablyName(text)) {
+      const reply = "Hey there! I'm Stride, your weekly health coach 🌿\n\nWhat should I call you?";
+      await ctx.reply(reply);
+      await appendExchange(chatId, userText, reply);
+      return true;
+    }
+
+    const updated = { ...profile, name: text };
+    await writeUserProfile(chatId, updated);
+    log("onboard_name_saved", { chatId, name: text, source: "deterministic" });
+    const reply = `Nice to meet you, ${text}! Which neighbourhood in Singapore are you in? (e.g. Tampines, Clementi, Woodlands)`;
+    await ctx.reply(reply);
+    await appendExchange(chatId, userText, `ONBOARD_NAME: ${text}\n\n${reply}`);
+    return true;
+  }
+
+  if (!profile.location) {
+    if (!text || text.length > 80 || GREETING_RE.test(text) || NON_NAME_RE.test(text)) {
+      const reply = "Which neighbourhood in Singapore are you in? (e.g. Tampines, Clementi, Woodlands)";
+      await ctx.reply(reply);
+      await appendExchange(chatId, userText, reply);
+      return true;
+    }
+
+    const updated = { ...profile, location: text };
+    await writeUserProfile(chatId, updated);
+    log("onboard_location_saved", { chatId, location: text, source: "deterministic" });
+    const reply =
+      `Nice — ${text} works 🌿 What kinds of activities interest you?\n\n` +
+      "Or tell me something else.";
+    await replyWithChoices(ctx, chatId, reply, ACTIVITY_CHOICES);
+    await appendExchange(chatId, userText, `ONBOARD_LOCATION: ${text}\n\n${buttonMemoryText(reply, ACTIVITY_CHOICES)}`);
+    return true;
+  }
+
+  if (profile.interests.length === 0) {
+    if (!text || text.length > 100 || GREETING_RE.test(text) || NON_NAME_RE.test(text)) {
+      const reply = "What kinds of activities interest you?\n\nOr tell me something else.";
+      await replyWithChoices(ctx, chatId, reply, ACTIVITY_CHOICES);
+      await appendExchange(chatId, userText, buttonMemoryText(reply, ACTIVITY_CHOICES));
+      return true;
+    }
+
+    const interests = text
+      .split(/\s*,\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const updated = { ...profile, interests };
+    await writeUserProfile(chatId, updated);
+    log("onboard_interests_saved", { chatId, interests, source: "deterministic" });
+    const reply =
+      `Lovely, ${profile.name} — got it. One last quick one — what's drawing you to this? It helps me make the goals matter for you.\n\n` +
+      "Or tell me something else.";
+    await replyWithChoices(ctx, chatId, reply, MOTIVATION_CHOICES);
+    await appendExchange(chatId, userText, buttonMemoryText(reply, MOTIVATION_CHOICES));
+    return true;
+  }
+
+  if (!profile.motivation) {
+    const motivation = /^skip for now$/i.test(text) ? "Not stated" : text || "Not stated";
+    await writeMotivation(chatId, motivation);
+    log("onboard_motivation_saved", { chatId, motivation, source: "deterministic" });
+    const onboard = { name: profile.name, location: profile.location, interests: profile.interests };
+    const ack = motivation === "Not stated"
+      ? `No problem, ${profile.name} — we can come back to it whenever.`
+      : `Got it, ${profile.name} — I'll keep that in mind 🌿`;
+    const reply = `${ack}\n\nHow's your week looking — pretty packed, or a bit more room than usual?`;
+    await replyWithChoices(ctx, chatId, reply, CAPACITY_CHOICES);
+    await appendExchange(
+      chatId,
+      userText,
+      [
+        `ONBOARD_MOTIVATION: ${motivation}`,
+        `ONBOARD_COMPLETE: ${JSON.stringify(onboard)}`,
+        "",
+        buttonMemoryText(reply, CAPACITY_CHOICES),
+      ].join("\n"),
+    );
+    return true;
+  }
+
+  return false;
 }
 
 // Per-chat serialisation. Telegram can deliver a button tap and a typed reply
@@ -606,6 +724,11 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
       text: userText.slice(0, 200),
       model: safetyModelInUse,
     });
+    return;
+  }
+
+  profile = await readUserProfile(chatId);
+  if (await maybeHandleOnboardingDeterministically(ctx, chatId, userText, profile)) {
     return;
   }
 
