@@ -292,6 +292,7 @@ const PROFILE_MENU = () =>
 const ACTIVITY_CHOICES = ["Walking", "Yoga", "Running", "Swimming", "Cycling", "Gym"];
 const MOTIVATION_CHOICES = ["Better sleep", "More energy", "Less stress", "Mood / clarity", "Skip for now"];
 const CAPACITY_CHOICES = ["Packed week", "Some room", "Pretty open"];
+const AWAIT_CAPACITY = "await_capacity";
 
 function formatProfile(profile) {
   const interests = profile.interests.length ? profile.interests.join(", ") : "(none yet)";
@@ -420,6 +421,7 @@ async function maybeHandleOnboardingDeterministically(ctx, chatId, userText, pro
       ? `No problem, ${profile.name} — we can come back to it whenever.`
       : `Got it, ${profile.name} — I'll keep that in mind 🌿`;
     const reply = `${ack}\n\nHow's your week looking — pretty packed, or a bit more room than usual?`;
+    await setPendingAction(chatId, AWAIT_CAPACITY);
     await replyWithChoices(ctx, chatId, reply, CAPACITY_CHOICES);
     await appendExchange(
       chatId,
@@ -435,6 +437,73 @@ async function maybeHandleOnboardingDeterministically(ctx, chatId, userText, pro
   }
 
   return false;
+}
+
+function parseCapacity(text) {
+  const t = String(text || "").trim().toLowerCase();
+  if (t === "packed week" || t === "packed" || t.includes("packed")) return "packed";
+  if (t === "some room" || t === "a bit more room" || t.includes("some room")) return "some";
+  if (t === "pretty open" || t === "open" || t.includes("pretty open")) return "open";
+  return null;
+}
+
+function shortArea(location) {
+  const loc = String(location || "").trim();
+  return loc && loc.length <= 14 ? loc : "nearby";
+}
+
+function capacityActivityOptions(profile, capacity) {
+  const interest = String(profile.interests?.[0] || "Walking").toLowerCase();
+  const area = shortArea(profile.location);
+  if (interest.includes("run") || interest.includes("jog")) {
+    if (capacity === "packed") return ["10-min easy run", "10-min walk-run", "10-min evening walk"];
+    if (capacity === "some") return ["15-min easy run", `${area} jog – 20 min`, "10-min recovery walk"];
+    return [`${area} jog – 25 min`, "Easy run + stretch", "New route – 20 min"];
+  }
+  if (interest.includes("yoga") || interest.includes("stretch")) {
+    if (capacity === "packed") return ["10-min home yoga", "Bedtime stretch – 10 min", "Morning stretch – 10 min"];
+    if (capacity === "some") return ["20-min home yoga", "15-min morning stretch", "Yoga flow – 20 min"];
+    return ["30-min yoga flow", "Yoga + short walk", "New class – 30 min"];
+  }
+  if (interest.includes("swim")) {
+    if (capacity === "packed") return ["10-min easy swim", "Pool walk – 10 min", "Stretch at home – 10 min"];
+    if (capacity === "some") return ["20-min easy swim", "15-min pool laps", "Swim + stretch"];
+    return ["30-min swim", "Easy laps – 25 min", "Pool session – 30 min"];
+  }
+  if (interest.includes("cycl")) {
+    if (capacity === "packed") return ["10-min easy cycle", "Short loop – 10 min", "Walk instead – 10 min"];
+    if (capacity === "some") return ["20-min easy cycle", `${area} loop – 20 min`, "Cycle + stretch"];
+    return ["30-min cycle", "Park connector ride", "New route – 30 min"];
+  }
+  if (interest.includes("gym")) {
+    if (capacity === "packed") return ["10-min gym circuit", "Home strength – 10 min", "Stretch reset – 10 min"];
+    if (capacity === "some") return ["20-min gym circuit", "Upper body – 20 min", "Treadmill walk – 20 min"];
+    return ["30-min gym session", "Strength + cardio", "New class – 30 min"];
+  }
+  if (capacity === "packed") return ["10-min easy walk", "Walk around block", "Stretch at home – 10 min"];
+  if (capacity === "some") return [`${area} walk – 20 min`, "15-min evening walk", "Walk + stretch"];
+  return [`${area} walk – 30 min`, "New route – 25 min", "Park walk – 30 min"];
+}
+
+async function maybeHandleCapacityDeterministically(ctx, chatId, userText, profile, state) {
+  const capacity = parseCapacity(userText);
+  if (!capacity) return false;
+  const profileComplete = profile.name && profile.location && profile.interests?.length && profile.motivation;
+  if (!profileComplete || state.current_goal) return false;
+  if (state.pending_action && state.pending_action !== AWAIT_CAPACITY) return false;
+
+  const labels = capacityActivityOptions(profile, capacity);
+  const opener = capacity === "packed"
+    ? "Packed week — let's keep it light and easy to fit."
+    : capacity === "some"
+      ? "Some room — nice. Here are a few doable options."
+      : "Pretty open — great. Here are a few options with a little more room.";
+  const reply = `${opener}\n\nOr tell me something else that works for you.`;
+  await clearPendingAction(chatId);
+  await replyWithChoices(ctx, chatId, reply, labels);
+  await appendExchange(chatId, userText, buttonMemoryText(reply, labels));
+  log("capacity_menu_sent", { chatId, capacity, source: "deterministic" });
+  return true;
 }
 
 // Per-chat serialisation. Telegram can deliver a button tap and a typed reply
@@ -729,6 +798,10 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
 
   profile = await readUserProfile(chatId);
   if (await maybeHandleOnboardingDeterministically(ctx, chatId, userText, profile)) {
+    return;
+  }
+  const stateAfterOnboarding = await readState(chatId);
+  if (await maybeHandleCapacityDeterministically(ctx, chatId, userText, profile, stateAfterOnboarding)) {
     return;
   }
 
