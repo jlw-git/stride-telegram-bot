@@ -4,12 +4,15 @@
 import { BUTTON_LABEL_MAX, extract } from "./weekCard.js";
 import { extractFromToolCalls } from "./coachTools.js";
 import { callWithRetry, llmFailureMetadata } from "./llmRetry.js";
+import { stripJournalScaffolding } from "./pendingPlan.js";
 
 export { llmFailureMetadata as coachingFailureMetadata } from "./llmRetry.js";
 
+const FAST_TEXT_TIMEOUT_MS = 20_000;
+
 export function parseCoachCompletion(completion) {
   const message = Array.isArray(completion?.choices) ? completion.choices[0]?.message : null;
-  const text = typeof message?.content === "string" ? message.content.trim() : "";
+  const text = typeof message?.content === "string" ? stripJournalScaffolding(message.content) : "";
   const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
   const extracted = toolCalls.length
     ? extractFromToolCalls({ content: text, tool_calls: toolCalls })
@@ -86,8 +89,8 @@ export async function runCoachingTurn(llm, params, {
     let errorMetadata = {};
     try {
       const completion = await onAttempt("coaching_fast_text", () => callWithRetry(llm, fastParams, {
-        label: "coaching_fast_text", traceId, maxAttempts: 1, timeoutMs: 8_000,
-        maxElapsedMs: Math.max(0, Math.min(8_000, deadline - Date.now())),
+        label: "coaching_fast_text", traceId, maxAttempts: 1, timeoutMs: FAST_TEXT_TIMEOUT_MS,
+        maxElapsedMs: Math.max(0, Math.min(FAST_TEXT_TIMEOUT_MS, deadline - Date.now())),
       }));
       const parsed = parseCoachCompletion(completion);
       rejection = fastTextRejection(completion, parsed);

@@ -50,6 +50,8 @@ import { runCoachingTurn, coachingFailureMetadata } from "./coachCompletion.js";
 import { coachingRecoveryReply, timePressureReply } from "./coachFallback.js";
 import { invalidateOptionalWork, scheduleEventSuggestion, withOptionalChatWork } from "./optionalWork.js";
 import { canTryFastText, coachingRequestOptions } from "./coachConfig.js";
+import { extractPlanFields, isPlanAcceptance, isPlanRefusal, makePendingPlan,
+  missingPlanFields, pendingPlanExpired, planQuestion, proposalFromReply } from "./pendingPlan.js";
 import { recordTiming, replyFeedback, timeStage, traceId, withReplyTiming } from "./replyTiming.js";
 
 // Structured event logger — matches scheduler.js pattern for Cloudflare Logs.
@@ -685,6 +687,10 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
     await touchUserMessage(chatId);
     const paused = await readState(chatId);
     paused.coaching_paused = true;
+    paused.pending_proposal = null;
+    paused.pending_recovery = null;
+    paused.last_confirmed_proposal = null;
+    paused.pending_plan_blocked = true;
     await writeState(chatId, paused);
     const copy = crisis ? CRISIS_RESPONSE : MEDICAL_RESPONSE;
     await ctx.reply(copy, emergency ? { parse_mode: "Markdown" } : undefined);
@@ -715,7 +721,8 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
   const state = await readState(chatId);
   if (state.pending_choices?.length) {
     await clearPendingChoices(chatId);
-    state.pending_choices = [];
+    // The persisted turn already contains the labels. Keep this local snapshot
+    // available until the response is resolved; a typed choice is still context.
   }
 
   // Only explicit self-report counts here; a generic "yes" still belongs to
@@ -814,7 +821,10 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
       } else if (accepted === false) {
         await clearPendingAction(chatId);
         await clearPendingPivot(chatId);
-        await ctx.reply("Your original plan is still saved 🌿 You can adjust it at /plan, or tell me if you'd prefer something different.");
+        await invalidatePendingPlan(chatId);
+        const reply = "Your original plan is still saved 🌿 You can adjust it at /plan, or tell me if you'd prefer something different.";
+        await appendExchange(chatId, userText, reply);
+        await ctx.reply(reply);
         return;
       }
       await ctx.reply("Would you like the smaller option, or keep your plan?", { reply_markup: pivotKeyboard(state.current_goal) });
@@ -845,7 +855,10 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
       if (/^(cancel|never mind|nevermind|keep it|keep my plan|stop)[.!\s]*$/i.test(userText.trim())) {
         await clearPendingAction(chatId);
         await clearPendingPivot(chatId);
-        await ctx.reply("Your original plan is still saved. You can find it at /plan 🌿");
+        await invalidatePendingPlan(chatId);
+        const reply = "Your original plan is still saved. You can find it at /plan 🌿";
+        await appendExchange(chatId, userText, reply);
+        await ctx.reply(reply);
         return;
       }
       // The persisted goal and edit intent are injected by prompts.js. Keep
@@ -885,7 +898,8 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
 
   // In-conversation friction detection (no pending_action required).
   // Sets pending_action but continues to LLM — SOUL.md handles the language.
-  if (!busyReply && !state.pending_action && FRICTION_RE.test(userText)) {
+  const explicitPlanning = extractPlanFields(userText, profile);
+  if (!busyReply && !(explicitPlanning?.activity && (explicitPlanning.day || explicitPlanning.time)) && !state.pending_action && FRICTION_RE.test(userText)) {
     await setPendingAction(chatId, "await_pivot_reason");
   }
 
@@ -941,6 +955,12 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
     if (level === "L2" || level === "L3") {
       await clearPendingAction(chatId);
       await clearPendingPivot(chatId);
+      const interrupted = await readState(chatId);
+      interrupted.pending_proposal = null;
+      interrupted.pending_recovery = null;
+      interrupted.last_confirmed_proposal = null;
+      interrupted.pending_plan_blocked = true;
+      await writeState(chatId, interrupted);
     }
     if (level === "L3") {
       // Flag for human review within 24h — appears as error in Cloudflare Logs.
@@ -1011,6 +1031,12 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
         if (l3Level === "L2" || l3Level === "L3") {
           await clearPendingAction(chatId);
           await clearPendingPivot(chatId);
+          const interrupted = await readState(chatId);
+          interrupted.pending_proposal = null;
+          interrupted.pending_recovery = null;
+          interrupted.last_confirmed_proposal = null;
+          interrupted.pending_plan_blocked = true;
+          await writeState(chatId, interrupted);
         }
         if (l3Level === "L3") {
           console.error(
@@ -1036,6 +1062,8 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
       }
     }
   }
+
+  if (await handlePendingPlan(ctx, chatId, userText, profile, arm, llm, model, scoutModel)) return;
 
   if (busyReply) {
     await appendExchange(chatId, userText, busyReply);
@@ -1081,6 +1109,9 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
     // continuation; webhook deduplication still suppresses transport redelivery.
     // Never parse or apply markers/tools from an unusable provider completion.
     await appendExchange(chatId, userText, reply);
+    const failed = await readState(chatId);
+    if (!/^continue[.!\s]*$/i.test(userText)) failed.pending_recovery = { text: userText, at: new Date().toISOString() };
+    await writeState(chatId, failed);
     await ctx.reply(reply);
     return;
   }
@@ -1130,7 +1161,18 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
     log("onboarding_complete", { chatId, arm: newArm });
   }
 
-  if (!card) await appendExchange(chatId, userText, assistantText);
+  if (!card) {
+    // Persist the same choice labels the user sees in both marker/tool modes.
+    await appendExchange(chatId, userText, buttonMemoryText(cleaned, buttons));
+    const pending = proposalFromReply(cleaned, profile, new Date(), extractPlanFields(userText, profile));
+    const fresh = await readState(chatId);
+    const previous = JSON.stringify(fresh);
+    fresh.pending_proposal = pending;
+    fresh.pending_recovery = null;
+    fresh.last_confirmed_proposal = null;
+    fresh.pending_plan_blocked = pending ? false : fresh.pending_plan_blocked || /\?/.test(cleaned) && /\b(?:save|which|choose)\b/i.test(cleaned);
+    if (JSON.stringify(fresh) !== previous) await writeState(chatId, fresh);
+  }
 
   let buttonKeyboard = null;
   if (buttons.length > 0) {
@@ -1156,87 +1198,188 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
     });
   }
 
-  if (card) {
-    const clarify = async (reply) => {
-      // The next turn must see the question actually sent, not an unsaved
-      // model-authored Week Card that looked like a successful commitment.
-      await appendExchange(chatId, userText, reply);
-      await ctx.reply(reply);
-    };
-    if (!["activity", "day", "time", "location"].every((field) => typeof card[field] === "string" && card[field].trim())) {
-      await clarify("I couldn't save the full plan yet. Please send the activity, day, time and place. Your existing plan is unchanged.");
-      log("plan_details_unresolved", { chatId });
-      return;
-    }
-    const scheduled = nextOccurrence(card.day, card.time);
-    if (!scheduled || !Number.isFinite(scheduled.getTime())) {
-      await clarify("I still need a clear day and time to save this plan. Try ‘Tuesday at 7:30pm’. Your existing plan is unchanged.");
-      log("plan_schedule_unresolved", { chatId });
-      return;
-    }
-    const minutes = resolveDurationMinutes(card);
-    if (minutes == null) {
-      await clarify("How many minutes would you like this activity to last? I haven't changed your saved plan yet.");
-      log("plan_duration_unresolved", { chatId });
-      return;
-    }
-    card.duration = `${minutes} minutes`;
-    if (!buildIcs(card, { start: scheduled })) {
-      await clarify("I couldn't read all the plan details. Please send the activity, duration and place again. Your existing plan is unchanged.");
-      return;
-    }
-    const scheduledDate = sgtDateStamp(scheduled);
-    await appendExchange(chatId, userText, assistantText);
-    {
-      const previousState = await readState(chatId);
-      await setCurrentGoal(chatId, {
-        activity: card.activity,
-        duration: card.duration,
-        location: card.location,
-        benefit: card.benefit,
-        day: card.day,
-        time: card.time,
-        scheduled_iso: scheduled.toISOString(),
-        scheduled_date: scheduledDate,
-        card_sent_at: new Date(Math.max(Date.now(), (Date.parse(previousState.current_goal?.card_sent_at) || 0) + 1)).toISOString(),
-        completed: false,
-        calendar_delivery: "pending",
-        calendar_preface: cleaned,
-      });
-      await appendLedgerEntry(chatId, {
-        date: scheduledDate,
-        activity: card.activity,
-        duration: card.duration,
-        completed: null,
-        pivoted: Boolean(previousState.pending_pivot?.accepted),
-        arm,
-      });
-      await clearPendingPivot(chatId);
-      await clearPendingAction(chatId);
-      await clearPendingChoices(chatId);
-      const resumed = await readState(chatId);
-      resumed.coaching_paused = false;
-      await writeState(chatId, resumed);
-      log("goal_set", { chatId, activity: card.activity, duration: card.duration, day: card.day, time: card.time, arm });
-    }
+  if (card) await savePlanCard(ctx, chatId, userText, card, cleaned, assistantText, profile, arm, llm, model, scoutModel);
 
-    const goal = (await readState(chatId)).current_goal;
-    if (!await deliverSavedCalendar(ctx, chatId, goal)) return;
+}
 
-    // HPB/OnePA event suggestion (Plan 026) — fires after Week Card delivery.
-    // Uses a web-search-capable scout model; silently skipped if unavailable.
-    scheduleEventSuggestion(ctx, chatId, await readState(chatId),
-      () => timeStage(ctx, "event_discovery", () => findEvents(card.activity, card.location, llm, scoutModel, {
-        time: card.time,
-        ttmStage: profile.ttmStage,
-        verifyUrls: true,
-      })),
-      () => log("event_suggestion_sent", { chatId, activity: card.activity, location: card.location }),
-    );
 
-    // Fit choices live on the plan document. An optional scout response must
-    // not bury the core interaction beneath another confidence questionnaire.
+async function invalidatePendingPlan(chatId) {
+  const state = await readState(chatId);
+  state.pending_proposal = null;
+  state.pending_recovery = null;
+  state.last_confirmed_proposal = null;
+  state.pending_plan_blocked = true;
+  await writeState(chatId, state);
+}
+
+async function handlePendingPlan(ctx, chatId, input, profile, arm, llm, model, scoutModel) {
+  const state = await readState(chatId);
+  if (state.pending_action || state.coaching_paused) return false;
+  const now = new Date();
+  const accept = isPlanAcceptance(input);
+  const continuing = /^continue[.!\s]*$/i.test(input);
+  const tell = async reply => { await appendExchange(chatId, input, reply); await ctx.reply(reply); };
+  let pending = state.pending_proposal;
+  if (pending && isPlanRefusal(input)) {
+    state.pending_proposal = null;
+    state.pending_plan_blocked = true;
+    state.pending_recovery = null;
+    state.last_confirmed_proposal = null;
+    await writeState(chatId, state);
+    await tell("Okay, I won't save that proposal. We can leave planning here or choose something else. 🌿");
+    return true;
   }
+  if (pending && pendingPlanExpired(pending, now)) {
+    const { day, ...remaining } = pending.card;
+    pending = makePendingPlan(remaining, { now });
+    state.pending_proposal = pending;
+    await writeState(chatId, state);
+    if (accept || continuing) {
+      await tell(`That proposed time has passed. ${planQuestion(pending, now)}`);
+      return true;
+    }
+  }
+  if (accept && pending) {
+    if (pending.status !== "offered" || missingPlanFields(pending, now).length) {
+      await tell(planQuestion(pending, now));
+      return true;
+    }
+    const card = { ...pending.card, day: sgtDateStamp(new Date(pending.scheduled_iso)) };
+    await savePlanCard(ctx, chatId, input, card, "Here's the plan you chose 🌿", "Here's the plan you chose 🌿", profile, arm, llm, model, scoutModel, pending.scheduled_iso);
+    return true;
+  }
+  if (accept && state.last_confirmed_proposal?.goal_token === goalToken(state.current_goal) && state.current_goal) {
+    await tell("That plan is already saved 🌿 You can see it at /plan.");
+    return true;
+  }
+  if (accept && state.pending_plan_blocked) {
+    await tell("Which activity, day and time would you like to choose? 🌿");
+    return true;
+  }
+  if (continuing && pending) {
+    await tell(planQuestion(pending, now));
+    return true;
+  }
+  if (continuing && state.pending_plan_blocked) {
+    await tell("That earlier proposal is no longer active. What would you like to do next? 🌿");
+    return true;
+  }
+  const recovered = continuing && state.pending_recovery && now.getTime() - Date.parse(state.pending_recovery.at) < 24 * 60 * 60 * 1000;
+  const text = recovered ? state.pending_recovery.text : input;
+  const fields = extractPlanFields(text, profile, { partial: Boolean(pending) });
+  // A day/time fragment only advances an existing proposal. Generic requests,
+  // alternatives, or questions about exercises retain contextual handling.
+  if (fields && (pending || fields.activity && (fields.time || fields.day) && !/\?/.test(text))) {
+    const previous = pending && fields.day ? { ...pending, reference_at: now.toISOString() } : pending;
+    const draft = makePendingPlan(fields, { now, previous,
+      commitRequested: !pending && /^(?:please\s+)?(?:plan|save|schedule|book|confirm)\b/i.test(text.trim()) });
+    if (/\?/.test(text)) draft.commit_requested = false;
+    if (!missingPlanFields(draft, now).length) draft.status = "offered";
+    state.pending_proposal = draft;
+    state.pending_recovery = null;
+    state.pending_plan_blocked = false;
+    state.last_confirmed_proposal = null;
+    await writeState(chatId, state);
+    if (draft.status === "offered" && draft.commit_requested) {
+      await savePlanCard(ctx, chatId, input, draft.card, "Here's your updated plan 🌿", "Here's your updated plan 🌿", profile, arm, llm, model, scoutModel, draft.scheduled_iso);
+    } else await tell(planQuestion(draft, now));
+    recordTiming(ctx, "planning_direct", 0, { status: draft.status });
+    return true;
+  }
+  if (!continuing && (pending || state.last_confirmed_proposal)) {
+    state.pending_plan_blocked = Boolean(pending);
+    state.pending_proposal = null;
+    state.last_confirmed_proposal = null;
+    await writeState(chatId, state);
+  }
+  return false;
+}
+
+async function savePlanCard(ctx, chatId, userText, card, cleaned, assistantText, profile, arm, llm, model, scoutModel, scheduledOverride = null) {
+  if (scheduledOverride) card = { ...card, day: sgtDateStamp(new Date(scheduledOverride)) };
+  const pending = makePendingPlan(card, { status: "collecting", commitRequested: true });
+  const scheduled = scheduledOverride ? new Date(scheduledOverride) : pending.scheduled_iso ? new Date(pending.scheduled_iso) : null;
+  if (scheduledOverride && scheduled?.getTime() > Date.now()) {
+    // An accepted relative proposal keeps the date resolved when it was offered.
+    pending.scheduled_iso = scheduled.toISOString();
+    pending.card.day = sgtDateStamp(scheduled);
+  }
+  const missing = missingPlanFields(pending);
+  if (missing.length || !scheduled || scheduled.getTime() <= Date.now()) {
+    const fresh = await readState(chatId);
+    fresh.pending_proposal = pending;
+    fresh.pending_plan_blocked = false;
+    await writeState(chatId, fresh);
+    const reply = planQuestion(pending);
+    await appendExchange(chatId, userText, reply);
+    await ctx.reply(reply);
+    log("plan_fields_unresolved", { chatId, fields: missing });
+    return;
+  }
+  const minutes = resolveDurationMinutes(card);
+  if (minutes == null) throw new Error("Validated proposal has no duration");
+  card.duration = `${minutes} minutes`;
+  if (!buildIcs(card, { start: scheduled })) {
+    const reply = "I couldn't read the activity or place. What should I use?";
+    await appendExchange(chatId, userText, reply);
+    await ctx.reply(reply);
+    return;
+  }
+  const scheduledDate = sgtDateStamp(scheduled);
+  await appendExchange(chatId, userText, assistantText);
+  {
+    const previousState = await readState(chatId);
+    await setCurrentGoal(chatId, {
+      activity: card.activity,
+      duration: card.duration,
+      location: card.location,
+      benefit: card.benefit,
+      day: card.day,
+      time: card.time,
+      scheduled_iso: scheduled.toISOString(),
+      scheduled_date: scheduledDate,
+      card_sent_at: new Date(Math.max(Date.now(), (Date.parse(previousState.current_goal?.card_sent_at) || 0) + 1)).toISOString(),
+      completed: false,
+      calendar_delivery: "pending",
+      calendar_preface: cleaned,
+    });
+    await appendLedgerEntry(chatId, {
+      date: scheduledDate,
+      activity: card.activity,
+      duration: card.duration,
+      completed: null,
+      pivoted: Boolean(previousState.pending_pivot?.accepted),
+      arm,
+    });
+    await clearPendingPivot(chatId);
+    await clearPendingAction(chatId);
+    await clearPendingChoices(chatId);
+    const resumed = await readState(chatId);
+    resumed.coaching_paused = false;
+    resumed.pending_proposal = null;
+    resumed.pending_recovery = null;
+    resumed.pending_plan_blocked = false;
+    resumed.last_confirmed_proposal = { goal_token: goalToken(resumed.current_goal), at: new Date().toISOString() };
+    await writeState(chatId, resumed);
+    log("goal_set", { chatId, activity: card.activity, duration: card.duration, day: card.day, time: card.time, arm });
+  }
+
+  const goal = (await readState(chatId)).current_goal;
+  if (!await deliverSavedCalendar(ctx, chatId, goal)) return;
+
+  // HPB/OnePA event suggestion (Plan 026) — fires after Week Card delivery.
+  // Uses a web-search-capable scout model; silently skipped if unavailable.
+  scheduleEventSuggestion(ctx, chatId, await readState(chatId),
+    () => timeStage(ctx, "event_discovery", () => findEvents(card.activity, card.location, llm, scoutModel, {
+      time: card.time,
+      ttmStage: profile.ttmStage,
+      verifyUrls: true,
+    })),
+    () => log("event_suggestion_sent", { chatId, activity: card.activity, location: card.location }),
+  );
+
+  // Fit choices live on the plan document. An optional scout response must
+  // not bury the core interaction beneath another confidence questionnaire.
 }
 
 // Shared handler for confidence-ruler response (used by BTN taps and text replies).
@@ -1586,6 +1729,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
       } else {
         await clearPendingAction(chatId);
         await clearPendingPivot(chatId);
+        await invalidatePendingPlan(chatId);
         await ctx.reply("Your original plan is still saved 🌿 You can adjust it anytime at /plan, or tell me if you'd prefer something different.");
       }
     });

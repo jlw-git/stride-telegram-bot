@@ -379,13 +379,13 @@ try {
     });
   }
 
-  for (const [label, overrides, copy] of [
-    ["missing duration without a duration in its activity", { activity: "Gentle yoga", duration: undefined }, /how many minutes/i],
-    ["unreadable explicit duration", { duration: "a while" }, /how many minutes/i],
-    ["invalid hour", { time: "25:99" }, /clear day and time/i],
-    ["invalid minute", { time: "7:60pm" }, /clear day and time/i],
-    ["missing time", { time: "" }, /activity, day, time and place/i],
-    ["ambiguous day", { day: "Tuesday or Wednesday" }, /clear day and time/i],
+  for (const [label, overrides, field, questionPattern] of [
+    ["missing duration without a duration in its activity", { activity: "Gentle yoga", duration: undefined }, "duration", /(?:how many|duration in) minutes/i],
+    ["unreadable explicit duration", { duration: "a while" }, "duration", /(?:how many|duration in) minutes/i],
+    ["invalid hour", { time: "25:99" }, "time", /(?:what|which) (?:start )?time/i],
+    ["invalid minute", { time: "7:60pm" }, "time", /(?:what|which) (?:start )?time/i],
+    ["missing time", { time: "" }, "time", /(?:what|which) (?:start )?time/i],
+    ["ambiguous day", { day: "Tuesday or Wednesday" }, "day", /(?:what|which) day/i],
   ]) {
     await check(`${label} preserves the original plan and the pending edit`, async () => {
       const { id, goal } = await fixture({ pending: "await_pivot_schedule" });
@@ -397,12 +397,18 @@ try {
       const writeCount = ledgerWriteCount(id);
       coachReply = cardReply("", overrides);
       const result = await message(id, "Tomorrow at 7pm");
-      assert.match(rendered(result), copy);
+      const question = rendered(result).match(/\b(?:what|which|how)\b[^?]*\?/i)?.[0];
+      assert.ok(question, "the unresolved field receives a question");
+      assert.match(question, questionPattern);
+      for (const [other, pattern] of [["duration", /duration|minutes/i], ["time", /time/i], ["day", /day/i]]) {
+        if (other !== field) assert.doesNotMatch(question, pattern, `the valid ${other} is not requested again`);
+      }
       assert.equal(result.sends.filter((item) => item.method === "sendDocument").length, 0);
       const state = await readState(id);
       assert.deepEqual(state.current_goal, goal);
       assert.equal(state.pending_action, "await_pivot_schedule");
       assert.deepEqual(state.pending_pivot, pivot);
+      assert.equal(state.pending_proposal.status, "collecting", "invalid fields remain an unconfirmed proposal");
       assert.deepEqual(await getLedgerEntries(id), ledgerBefore);
       assert.equal(ledgerWriteCount(id), writeCount);
     });
@@ -422,7 +428,7 @@ try {
     await writeState(id, { ...await readState(id), coaching_paused: true });
     coachReply = cardReply("UNDELIVERED_PLAN_PREFACE", { activity: "Gentle yoga", duration: "sometime" });
     const question = await message(id, "Tomorrow at 7pm");
-    assert.match(rendered(question), /How many minutes/);
+    assert.match(rendered(question), /(?:how many|duration in) minutes/i);
     assert.equal((await readState(id)).coaching_paused, true, "a rejected plan does not resume coaching");
     assert.deepEqual((await readState(id)).current_goal, goal);
     coachReply = cardReply("A small step for tomorrow.", { activity: "Gentle yoga", duration: "15 minutes" });

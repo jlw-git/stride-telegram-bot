@@ -533,6 +533,10 @@ const EMPTY_STATE = () => ({
   pending_choices: [],
   pick_turn: 0,
   pending_pivot: null,
+  pending_proposal: null,
+  last_confirmed_proposal: null,
+  pending_recovery: null,
+  pending_plan_blocked: false,
   last_snag_at: null,           // last user-facing LLM-error reply timestamp (Plan 029)
   l3_turn_count: 0,             // L0 turns since the last Layer 3 trajectory check (Plan 032)
   last_memory_consolidation_at: null, // last memory-agent consolidation (Plan 040)

@@ -6,7 +6,7 @@ import { Bot } from "grammy";
 import OpenAI from "openai";
 import { registerHandlers } from "../app.js";
 import { setStorage } from "../storage.js";
-import { ensureChat, writeUserProfile, readState, setPendingChoices } from "../chatStore.js";
+import { ensureChat, writeUserProfile, readState, setPendingChoices, appendExchange } from "../chatStore.js";
 
 const files = new Map();
 setStorage({
@@ -173,11 +173,14 @@ try {
 
   await check("valid tool-only schedule delivers its calendar without an extra model call", async () => {
     const id = await fixture();
+    // Exercise the model/tool path with a real acceptance of the preceding
+    // offer. A fully specified typed plan now uses deterministic confirmation.
+    await appendExchange(id, "I'd like a short yoga session", "How about 15-minute yoga tomorrow at 7pm at home? Shall I save it?");
     responses = [completion({ content: null, tool_calls: [tool("scheduleActivity", JSON.stringify({
       activity: "15-min yoga", duration: "15 min", day: "Tomorrow", time: "7pm",
       location: "Home", benefit: "A little time to unwind.",
     }))] })];
-    await message(id, "15-minute yoga tomorrow at 7pm at home");
+    await message(id, "Yes, let's do that");
     assert.equal(coachCalls().length, 1);
     assert.equal(sends.filter(({ method }) => method === "sendDocument").length, 1);
     assert.equal((await readState(id)).current_goal.calendar_delivery, "sent");

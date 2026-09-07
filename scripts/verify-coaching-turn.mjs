@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import OpenAI from "openai";
 import { runCoachingTurn, parseCoachCompletion, coachingFailureMetadata } from "../coachCompletion.js";
+import { setStorage } from "../storage.js";
+import { appendExchange, readMemoryForPrompt } from "../chatStore.js";
 
 const nativeTimeout = globalThis.setTimeout;
 const nativeClear = globalThis.clearTimeout;
@@ -108,6 +110,58 @@ function fakeClient(responses) {
 }
 
 try {
+  await check("observed journal heading is absent from visible and persisted completion text", async () => {
+    const heading = "## 2026-09-07 06:27 (continued)";
+    const answer = "Would a short walk near home fit your afternoon?";
+    const files = new Map();
+    setStorage({
+      async read(key) { return files.get(key) ?? null; },
+      async write(key, value) { files.set(key, value); },
+    });
+    for (const toolCalls of [undefined, [tool("offerChoices", '{"choices":["Short walk","Gentle stretch"]}')]]) {
+      const raw = completion(`${heading}\n\n${answer}`, { tool_calls: toolCalls });
+      const parsed = parseCoachCompletion(raw);
+      assert.equal(parsed.usable, true);
+      assert.equal(parsed.extracted.cleaned, answer, "the app's visible reply has no journal heading");
+      assert.equal(parsed.text, answer, "the text supplied to conversation persistence is also clean");
+      const client = fakeClient([raw]);
+      assert.equal((await runCoachingTurn(client, params)).text, answer);
+      assert.equal(client.requests.length, 1, "a useful reply needs no regeneration after removing scaffolding");
+      await appendExchange("synthetic-heading-check", "Continue", parsed.text);
+    }
+    const memory = await readMemoryForPrompt("synthetic-heading-check");
+    assert.ok(memory.includes(answer));
+    assert.ok(!memory.includes(heading), "model-generated journal heading cannot be reintroduced on the next turn");
+  });
+
+  await check("a journal-heading-only completion stays unusable and follows bounded recovery", async () => {
+    const raw = completion("## 2026-09-07 06:27 (continued)\n");
+    const parsed = parseCoachCompletion(raw);
+    assert.equal(parsed.usable, false);
+    assert.equal(parsed.text, "");
+    assert.equal(parsed.extracted.cleaned, "");
+    const client = fakeClient([raw, completion("What time would fit your walk?")]);
+    const recovered = await runCoachingTurn(client, params);
+    assert.equal(client.requests.length, 2);
+    assert.equal(recovered.text, "What time would fit your walk?");
+    assert.equal(recovered.extracted.cleaned, recovered.text);
+    const stillEmpty = fakeClient([raw, raw]);
+    await assert.rejects(runCoachingTurn(stillEmpty, params), { code: "STRIDE_COACH_UNUSABLE" });
+    assert.equal(stillEmpty.requests.length, 2, "repeated scaffolding cannot become a visible response or an unbounded retry");
+  });
+
+  await check("ordinary date references and quoted journal text remain intact", async () => {
+    for (const text of [
+      "The event is on 2026-09-07 at 06:27. Would another time fit?",
+      'You wrote "## 2026-09-07 06:27 (continued)". What did you mean?',
+    ]) {
+      const parsed = parseCoachCompletion(completion(text));
+      assert.equal(parsed.usable, true);
+      assert.equal(parsed.text, text);
+      assert.equal(parsed.extracted.cleaned, text);
+    }
+  });
+
   await check("healthy 18-second coaching retains the full single-attempt opportunity", async () => {
     const elapsed = await withClock(async () => {
       const sdk = sdkClient([{ delay: 18_000 }]);
@@ -233,7 +287,7 @@ try {
     assert.deepEqual(labels, ["coaching_fast_text"]);
     assert.deepEqual(client.requests[0].request.reasoning, { effort: "none" });
     assert.equal(Object.hasOwn(client.requests[0].request, "provider"), false);
-    assert.equal(client.requests[0].options.timeout <= 8_000, true);
+    assert.equal(client.requests[0].options.timeout <= 20_000, true);
     assert.deepEqual(reasoningParams.reasoning, { effort: "low" }, "original params are untouched");
     assert.deepEqual(reasoningParams.provider, { sort: "latency" });
   });
@@ -366,10 +420,30 @@ try {
     assert.equal(client.requests.length, 1);
   });
 
-  await check("fast deadline uses 8 seconds and leaves at most 17 seconds for reasoning", async () => {
+  await check("a healthy fast response body at 12 seconds completes without premature fallback", async () => {
     const labels = [];
     const elapsed = await withClock(async () => {
-      const sdk = sdkClient([{ delay: null, ignoreAbort: true }, { delay: 18_000 }]);
+      // Headers arrive immediately. The old eight-second limit abandoned this
+      // valid body and left too little time for the slower reasoning response.
+      const sdk = sdkClient([{ delay: 12_000, response: completion("Would a short walk near home fit?") }, { delay: 18_000 }]);
+      try {
+        const result = await runCoachingTurn(sdk.client, reasoningParams, {
+          fastText: true, onAttempt: (label, work) => { labels.push(label); return work(); },
+        });
+        assert.equal(result.text, "Would a short walk near home fit?");
+        assert.equal(sdk.requests.length, 1);
+        assert.equal(sdk.requests[0].completed, true);
+        assert.equal(sdk.requests[0].aborted, false);
+      } finally { sdk.dispose(); }
+    });
+    assert.equal(elapsed, 12_000);
+    assert.deepEqual(labels, ["coaching_fast_text"]);
+  });
+
+  await check("fast deadline uses 20 seconds and leaves at most five seconds for reasoning", async () => {
+    const labels = [];
+    const elapsed = await withClock(async () => {
+      const sdk = sdkClient([{ delay: null, ignoreAbort: true }, { delay: 6_000 }]);
       try {
         await assert.rejects(runCoachingTurn(sdk.client, reasoningParams, {
           fastText: true, onAttempt: (label, work) => { labels.push(label); return work(); },
@@ -382,7 +456,35 @@ try {
     });
     assert.equal(elapsed, 25_000);
     assert.deepEqual(labels, ["coaching_fast_text", "coaching"]);
-    assert.equal(logs.findLast(row => row.event === "coaching_fast_fallthrough").remaining_ms, 17_000);
+    assert.equal(logs.findLast(row => row.event === "coaching_fast_fallthrough").remaining_ms, 5_000);
+  });
+
+  await check("late fast mutation output is discarded and reasoning receives only the remaining budget", async () => {
+    for (const reasoningDelay of [4_000, 7_000]) {
+      const labels = [];
+      const elapsed = await withClock(async () => {
+        const sdk = sdkClient([{ delay: 19_000, response: completion("[TTM: Action]") }, { delay: reasoningDelay }]);
+        try {
+          const running = runCoachingTurn(sdk.client, reasoningParams, {
+            fastText: true, onAttempt: (label, work) => { labels.push(label); return work(); },
+          });
+          if (reasoningDelay === 4_000) {
+            const result = await running;
+            assert.equal(result.text, "Which day would fit?");
+            assert.equal(result.extracted.ttmStage, null, "late fast effects never enter the accepted response");
+          } else await assert.rejects(running, { code: "STRIDE_LLM_TIMEOUT" });
+          assert.equal(sdk.requests.length, 2);
+          assert.equal(sdk.requests[0].completed, true);
+          assert.equal(sdk.requests[0].aborted, false);
+          assert.equal(sdk.requests[1].aborted, reasoningDelay === 7_000);
+        } finally { sdk.dispose(); }
+      });
+      assert.equal(elapsed, reasoningDelay === 4_000 ? 23_000 : 25_000);
+      assert.deepEqual(labels, ["coaching_fast_text", "coaching"]);
+      const fallthrough = logs.findLast(row => row.event === "coaching_fast_fallthrough");
+      assert.equal(fallthrough.reason, "side_effects");
+      assert.equal(fallthrough.remaining_ms, 6_000);
+    }
   });
 
   await check("fast rejection plus unusable reasoning still share the same 25-second deadline", async () => {

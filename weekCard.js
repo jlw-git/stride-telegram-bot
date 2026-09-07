@@ -199,35 +199,91 @@ const WEEKDAYS = new Map([
   ["fri", 5], ["friday", 5], ["sat", 6], ["saturday", 6],
 ]);
 
-function parseExactTime(text) {
+// Accept formatting variants of one agreed time; never infer AM/PM or select
+// one endpoint from a range. Exported for deterministic proposal parsing.
+export function parseClockTime(text) {
   if (typeof text !== "string") return null;
-  const value = text.trim().replace(/\s+SGT$/i, "").toLowerCase();
+  const value = text.trim().replace(/^at\s+/i, "").replace(/\s+SGT$/i, "").toLowerCase();
   if (value === "noon") return { hour: 12, minute: 0 };
   if (value === "midnight") return { hour: 0, minute: 0 };
-  const twelveHour = value.match(/^(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?$/);
+  const twelveHour = value.match(/^(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?m\.?$/);
   if (twelveHour) {
     const hour = Number(twelveHour[1]);
     const minute = Number(twelveHour[2] ?? 0);
     if (hour < 1 || hour > 12 || minute > 59) return null;
     return { hour: hour % 12 + (twelveHour[3] === "p" ? 12 : 0), minute };
   }
-  // A zero-padded HH:mm is an explicit 24-hour time. A bare "7" or "7:30"
+  // A zero-padded HH:mm/HH.mm is explicit 24-hour time. A bare "7" or "7:30"
   // needs an AM/PM clarification; ranges likewise need one agreed start.
-  const twentyFourHour = value.match(/^(\d{2}):(\d{2})$/);
+  const twentyFourHour = value.match(/^(\d{2})[:.](\d{2})$/);
   if (!twentyFourHour) return null;
   const hour = Number(twentyFourHour[1]);
   const minute = Number(twentyFourHour[2]);
   return hour <= 23 && minute <= 59 ? { hour, minute } : null;
 }
 
+const MONTHS = new Map([
+  ["jan", 1], ["january", 1], ["feb", 2], ["february", 2],
+  ["mar", 3], ["march", 3], ["apr", 4], ["april", 4], ["may", 5],
+  ["jun", 6], ["june", 6], ["jul", 7], ["july", 7], ["aug", 8], ["august", 8],
+  ["sep", 9], ["sept", 9], ["september", 9], ["oct", 10], ["october", 10],
+  ["nov", 11], ["november", 11], ["dec", 12], ["december", 12],
+]);
+
+function parseCalendarDate(value) {
+  let year, month, day;
+  const iso = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const dayFirst = value.match(/^(\d{1,2})\s+([a-z]+)\s+(\d{4})$/);
+  const monthFirst = value.match(/^([a-z]+)\s+(\d{1,2}),?\s+(\d{4})$/);
+  if (iso) {
+    year = Number(iso[1]);
+    month = Number(iso[2]);
+    day = Number(iso[3]);
+  } else if (dayFirst) {
+    day = Number(dayFirst[1]);
+    month = MONTHS.get(dayFirst[2]);
+    year = Number(dayFirst[3]);
+  } else if (monthFirst) {
+    month = MONTHS.get(monthFirst[1]);
+    day = Number(monthFirst[2]);
+    year = Number(monthFirst[3]);
+  } else return null;
+  if (!month || month > 12 || day < 1 || day > 31) return null;
+  // Validate each field after construction: Date normally normalizes 31 April
+  // and non-leap 29 February. setUTCFullYear also avoids Date.UTC's 0–99 rule.
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(0, 0, 0, 0);
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day ? date : null;
+}
+
+function parseExplicitDay(value) {
+  const direct = parseCalendarDate(value);
+  if (direct) return direct;
+  const annotated = value.match(/^([a-z]+)\.?(?:,\s*|\s+)(?:\(([^()]+)\)|([^()]+))$/);
+  if (!annotated) return null;
+  const weekday = WEEKDAYS.get(annotated[1]);
+  const date = parseCalendarDate((annotated[2] ?? annotated[3]).trim());
+  // The weekday is part of the agreement, so contradictory annotations need
+  // clarification instead of silently preferring either the day or the date.
+  return date && date.getUTCDay() === weekday ? date : null;
+}
+
 // Always resolve in Singapore time. Named weekdays mean the next future slot,
-// including later today. Explicit Today/Tonight never silently roll forward.
+// including later today. Explicit dates/Today/Tonight never roll forward.
 export function nextOccurrence(dayName, timeStr, now = new Date()) {
   if (typeof dayName !== "string") return null;
-  const dayKey = dayName.trim().toLowerCase().replace(/\.$/, "");
+  const value = dayName.trim().toLowerCase();
+  const dayKey = value.replace(/\.$/, "");
   const parts = sgtDateParts(now);
-  const time = parseExactTime(timeStr);
+  const time = parseClockTime(timeStr);
   if (!parts || !time) return null;
+  const explicitDate = parseExplicitDay(value);
+  if (explicitDate) {
+    const target = new Date(explicitDate.getTime() + (time.hour * 60 + time.minute) * 60 * 1000 - SGT_OFFSET_MS);
+    return target > now ? target : null;
+  }
   let offset = 0;
   const explicitToday = dayKey === "today" || dayKey === "tonight";
   if (dayKey === "tomorrow") offset = 1;
