@@ -16,6 +16,19 @@ const DEFAULT_JITTER_RATIO = 0.2;
 // auth, bad-request, or model-unknown errors — backoff hides config bugs.
 const TRANSIENT_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 
+// Never include a provider's free-text message, request or response body in
+// failure logs. Codes/names are useful diagnostics only when token-shaped.
+export function llmFailureMetadata(err) {
+  const token = (value) => typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value)
+    ? value : null;
+  const status = err?.status ?? err?.response?.status;
+  return {
+    status: Number.isInteger(status) ? status : null,
+    code: token(err?.code ?? err?.cause?.code),
+    error_name: token(err?.name ?? err?.constructor?.name),
+  };
+}
+
 function isTransient(err) {
   if (!err) return false;
   // openai SDK surfaces HTTP status on err.status; fall back to err.response.
@@ -149,7 +162,7 @@ export async function callWithRetry(llm, params, opts = {}) {
       });
       return completion;
     } catch (err) {
-      logAttempt("error", { status: err.status ?? err.response?.status ?? null });
+      logAttempt("error", llmFailureMetadata(err));
       lastErr = err;
       const remainingMs = deadline - Date.now();
       if (attempt >= maxAttempts || !isTransient(err) || remainingMs <= 0) throw err;
@@ -163,8 +176,7 @@ export async function callWithRetry(llm, params, opts = {}) {
         event: "llm_retry",
         label,
         attempt,
-        status: err.status ?? err.response?.status ?? null,
-        code: err.code ?? null,
+        ...llmFailureMetadata(err),
         timeout_ms: timeoutMs,
         remaining_ms: remainingMs,
         delay_ms: delay,

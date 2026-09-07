@@ -35,7 +35,7 @@ try {
     reasoning: { effort: "none" }, provider: { sort: "latency" },
   });
   assert.deepEqual(coachingConfigFromEnv({ COACH_REASONING: " ", COACH_PROVIDER_SORT: "" }), {
-    reasoning: "low", providerSort: "default",
+    reasoning: "low", providerSort: "default", fastText: false,
   });
   assert.throws(() => coachingConfigFromEnv({ COACH_REASONING: "typo" }), /Invalid/);
   assert.throws(() => coachingRequestOptions({ providerSort: "fastest" }), /Invalid/);

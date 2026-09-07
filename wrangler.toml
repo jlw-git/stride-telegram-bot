@@ -35,6 +35,8 @@ OPENROUTER_MODEL = "deepseek/deepseek-v4-flash"
 # prefer lower-latency providers. Revert sorting to "default" if needed.
 COACH_REASONING = "low"
 COACH_PROVIDER_SORT = "latency"
+# Plan 061: fast conversational replies; proposed mutations require reasoning.
+COACH_FAST_TEXT = "on"
 ALLOWED_USER_IDS = ""  # comma-separated; leave blank for open access during dev
 # Agentic features (Plans 036-043). Free-model-safe; all default off.
 WEEKLY_PLANNER = "on"     # reasoned weekly nudge + nudge-fatigue backoff

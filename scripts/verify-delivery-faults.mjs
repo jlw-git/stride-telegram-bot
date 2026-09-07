@@ -167,7 +167,8 @@ try {
     await message(id);
     assert.equal(coachCalls().length, 2);
     assert.equal(visible().length, 1);
-    assert.match(visible()[0], /Try rephrasing|give it another moment/i);
+    assert.match(visible()[0], /kept your message/i);
+    assert.match(files.get(`${id}/MEMORY.md`), /kept your message/i);
   });
 
   await check("valid tool-only schedule delivers its calendar without an extra model call", async () => {

@@ -294,12 +294,15 @@ try {
       assert.equal(settled, true, "bounded storage retries finish the conversation");
       assert.equal((await handling).status, 200);
       await Promise.all(ctx.entries.map(({ promise }) => promise));
-      assert.deepEqual(messages(), [replyText], "storage throttling must not replace valid coaching with an apology");
-      assert.equal(llmCalls.filter(({ model }) => model === "mock-coach").length, 1);
+      assert.equal(messages().length, 1, "storage throttling must not replace useful coaching with an apology");
+      assert.match(messages()[0], /^If your day is packed/);
+      assert.match(messages()[0], /What window, if any/);
+      assert.equal(llmCalls.filter(({ model }) => model === "mock-coach").length, 0);
+      assert.equal(llmCalls.filter(({ model }) => model === "mock-safety").length, 1);
       assert.equal(errors.length, 0);
       assert.match(kv.get(`chats/${chatId}/MEMORY.md`), /Too busy today/);
       const state = JSON.parse(kv.get(stateKey));
-      assert.equal(state.pending_action, "await_pivot_reason");
+      assert.equal(state.pending_action, null);
       assert.deepEqual(state.pending_choices, []);
       assert.equal(state.l3_turn_count, 1);
       assert.deepEqual(state.current_goal, currentGoal);
@@ -545,8 +548,9 @@ try {
       assert.equal(messages()[1], replyText);
       assert.match(kv.get(`chats/${chatId}/MEMORY.md`), /I prefer a shady walking route/);
       if (failFirst) {
-        assert.match(messages()[0], /my line went quiet/);
-        assert.ok(errors.some((entry) => entry.includes("OpenRouter error:")));
+        assert.match(messages()[0], /kept your message/);
+        assert.ok(errors.some((entry) => entry.includes('"event":"coaching_recovery"')));
+        assert.match(kv.get(`chats/${chatId}/MEMORY.md`), /short walks near home[\s\S]*kept your message/);
       } else {
         assert.equal(messages()[0], replyText);
         const secondCoach = llmCalls.filter(({ model }) => model === "mock-coach")[1];

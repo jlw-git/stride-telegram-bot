@@ -67,9 +67,20 @@ reasoning and provider settings. `COACH_REASONING=none` requires a model/provide
 a passing quality evaluation. Lower latency alone is not sufficient: missing
 schedule details must still be clarified.
 
+`COACH_FAST_TEXT=on` enables an eight-second conversational attempt with
+reasoning off and default provider routing. Only concise text and choices can
+finish that attempt. Proposed calendar, profile or stage changes, unusable
+output and exposed planning text fall through to the configured reasoning
+request within the same 25-second total budget. Confirmations and active edits
+use reasoning directly. The Worker enables this after Plan 061's live follow-up
+comparison; local defaults keep it off. Set it to `off` to roll back.
+
 `reply_timing` logs correlate stages by `trace_id`: `queue_wait`,
 `storage_prepare`, `safety_classify`, `trajectory_classify` when eligible,
-`prompt_prepare`, `coaching`, `first_reply`, `chat_locked` and `turn_total`.
+`prompt_prepare`, `coaching_fast_text` when enabled, `coaching`, `first_reply`,
+`chat_locked` and `turn_total`. Recognized busy-help replies emit
+`coaching_fast_path`; `coaching_recovery` identifies an acknowledged model
+failure with retained input and must not be scored as a normal answer.
 `llm_attempt` records duration, retry attempt, provider, finish reason, and token
 usage, including reasoning and cache counts when supplied. These new metrics
 exclude message/profile contents; absent usage is logged as null. `first_reply`
