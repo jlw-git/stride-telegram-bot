@@ -4,7 +4,7 @@
 
 Telegram-native version of [Stride](../stride-prototype), the AI health coach for Singapore residents.
 
-Run the offline verification suites with `npm test` (9 suites, 215 assertions; also run in CI on every push and PR).
+Run the offline verification suites with `npm test` (also run in CI on every push and PR). Model and Telegram calls are mocked in the plan-interaction checks.
 
 ## Setup
 
@@ -23,8 +23,23 @@ Run the offline verification suites with `npm test` (9 suites, 215 assertions; a
 
 ## Commands
 
-- `/start` — clear profile and begin a fresh check-in
-- `/reset` — same as `/start`
+- `/start` — welcome and direct planning action; preserves your profile and saved plan
+- `/plan` — view your saved plan, change the time, make it easier, or report a due activity completed
+- `/profile` — view and edit your profile
+- `/reset` — explicitly clear your profile and conversation and start fresh
+
+The active frontend is Telegram. Plan cards use a compact activity-first layout,
+with confidence choices on the calendar attachment and contextual actions at
+`/plan`. The user still needs to import the `.ics` into their calendar; file
+delivery is not a verified calendar save. See [Plan 055](plans/055-commitment-product-and-telegram-design.md)
+for the product review and synthetic verification scope.
+
+Calendar delivery failures expose **Retry calendar** at `/plan`; retries keep
+the original saved date and do not create another activity. Calendar dates,
+durations and reminder windows use explicit Singapore time. The regression
+suites cover pending-flow safety routing, refusal, completion, delivery recovery
+and reminder/edit collisions. See the [verification record](docs/verification-2026-09-07.md)
+for fixes, evidence and remaining demo limitations.
 
 ## Optional: tool-calling mode (Plan 036)
 

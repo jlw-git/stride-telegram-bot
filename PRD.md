@@ -1,6 +1,6 @@
 # Stride — Product Requirements Document (PRD)
 
-**Status:** Active development (Telegram bot)
+**Status:** Active development — demo, Telegram bot (product review: 2026-09-07)
 **Framework:** 3B (Behavior, Barriers, Benefits) + TTM (Transtheoretical Model / Stages of Change)
 **Heritage:** Forked 2026-04-30 from `../stride-prototype/PRD.md` v7.2 when active development moved to the Telegram bot. The web prototype is now a frozen reference — do not edit it for new requirements.
 
@@ -8,33 +8,44 @@
 
 ## 1. Executive Summary
 
-Stride is an AI health coach for Singapore residents, delivered as a Telegram bot. Unlike static tracking apps, Stride uses **conversational reasoning** to negotiate weekly health micro-goals. The core experience is a 5-minute weekly chat that ends with a visual **Week Card** message and a calendar `.ics` attachment with a 30-minute reminder. Stride's behavioral model bridges the clinic-to-home gap — detecting friction before failure, negotiating achievable pivots, and explaining its reasoning so users build autonomy over time.
+**Stride helps irregularly active Singapore adults turn “I should move more” into one doable activity they actually follow through on.** Its promise is: **one small plan that fits your week, with help adapting it when life changes.** Telegram provides the conversation, the saved plan provides continuity, and reminders and check-ins bring the user back at the useful moment.
+
+The product is a movement coach for a demo, not a clinical intervention. The core loop is **choose → schedule → do or adapt → reflect → repeat**. A Week Card is the start of that loop, not the success outcome. The product must make the next action obvious even when the user returns without remembering the conversation.
+
+### 1.0 Current scope and value proposition
+
+- **Primary job:** “When my week is busy and my motivation varies, help me choose something realistic, decide when to do it, and adjust it without starting over.”
+- **Functional value:** a specific activity, duration, user-confirmed day/time, convenient location, retrievable plan, timely check-in, and an easy change path.
+- **Emotional value:** less decision effort and pressure; changing a plan is normal. The user remains free to decline, type another option, or leave without being labeled unsuccessful.
+- **Reason to choose Stride:** a persistent movement-specific workflow in a familiar channel. General-purpose chat can also give thoughtful advice and plans; Stride must earn preference through easier repeat use and follow-through. Superior coaching or completion is a hypothesis, not an established competitive claim.
+- **Demo boundary:** improve the Telegram experience and verify it with synthetic scenarios. Employer acquisition, clinical reporting, formal ablation studies, and health outcomes do not determine demo acceptance. Existing safety handling stays in place; clinician review is not a prerequisite for this demo. Requirements for any later external user pilot remain separate in §5.7.
 
 ### 1.1 Problem Statement
 
-Singapore's National Health Survey shows that ~40% of adults don't meet recommended physical activity guidelines — not because they lack information, but because they lack **a consistent, low-friction starting point each week**. Existing solutions fall into two traps:
+The working problem hypothesis is that some irregularly active adults already want to move more, but struggle to choose a realistic action and restart after plans change. The demo tests these specific obstacles:
 
-- **Tracking apps** (Fitbit, MyFitnessPal) assume the user is already motivated. They monitor activity but don't help initiate it. When a user falls off, the dashboard becomes a guilt screen.
-- **Generic health advice** ("walk 10,000 steps") is one-size-fits-all. It doesn't account for a user's schedule, location, or energy level on any given week.
-- **Clinic handoff failure:** GPs prescribing exercise via Healthier SG Health Plans have no visibility into whether patients execute between visits. The plan exists; the follow-through system does not.
-- **At-risk gap:** For working adults flagged with elevated BMI, borderline BP, or prediabetic HbA1c, missed goals create guilt → disengagement. No product negotiates the recovery.
+- **Starting:** deciding what counts as enough movement takes effort before any benefit is felt.
+- **Committing:** an intention has no place in the week until a day, time, and convenient location are chosen.
+- **Adapting:** tiredness, weather, or changed schedules can make the original plan impractical.
+- **Returning:** a user should not need to search old messages or explain their plan again to get help.
 
-The gap: **no product helps the average person decide, commit to, and follow through on one small health action per week** — adapted to their real life, without judgement when they miss, and no product generates a structured record of weekly effort a GP can reference at a Healthier SG check-in.
+These are product hypotheses to validate, not claims that other products lack these capabilities. Reports for GPs and employers are future extensions; they must not add steps to the core demo journey.
 
 Telegram is a strong fit: messaging is the lowest-friction interface most Singapore residents already use; a bot doesn't require app-store discovery, OS permissions, or a separate icon on the home screen.
 
 ### 1.2 Goals & Objectives
 
-**Phase 1 (Prototype)**
+**Phase 1 (Demo priorities; outcome targets are provisional)**
 
 | Goal | Measure of Success |
 | :--- | :--- |
-| Reduce the decision cost of weekly exercise | User commits to a specific activity within 5 messages (< 5 min) |
+| Reduce the decision cost of weekly exercise | Returning user reaches a valid plan within 5 user replies; after choosing an activity, at most 2 follow-up questions unless clarification is necessary |
+| Make the ongoing value visible | User can retrieve the current plan with `/plan` and find a change or easier-plan action without searching chat history |
 | Sustain engagement across weeks | ≥ 50% of users return for a second check-in |
 | Build a completion habit | ≥ 40% weekly goal completion rate over 4 weeks |
 | Feel like coaching, not tracking | Qualitative: users describe Stride as "supportive" or "helpful", not "nagging" or "another app to check" |
 
-**Phase 2 (TTM-adaptive behavioral layer)**
+**Phase 2 (Exploratory business/research hypotheses; not demo release gates)**
 
 | Goal | Measure of Success |
 | :--- | :--- |
@@ -44,9 +55,9 @@ Telegram is a strong fit: messaging is the lowest-friction interface most Singap
 | Keep nudges welcome, not dismissed | Nudge dismissal rate ≤ 70% at day 30 |
 | Establish employer-led revenue | ≥ 4 paying employer contracts by month 12 |
 
-#### 1.2.1 Kill Thresholds (Month 12)
+#### 1.2.1 Future business review thresholds (Month 12; planning assumptions)
 
-Any of the following triggers a stop-or-pivot review before further investment:
+If the future employer/research phase is pursued, any of the following would trigger a stop-or-pivot review. These are not demo gates:
 
 - 90-day retention below 40%
 - Nudge dismissal rate above 70% at day 30
@@ -55,11 +66,11 @@ Any of the following triggers a stop-or-pivot review before further investment:
 
 ### 1.3 Target Audience
 
-**Primary (employer-led, at-risk cohort):** Working adults aged 35–55, Singapore residents. Often flagged at-risk (elevated BMI, borderline blood pressure, prediabetic HbA1c). Enrolled or eligible for Healthier SG; have a GP-issued Health Plan they struggle to execute. Acquired through employer wellness programs, not consumer channels.
+**Primary for the demo:** Singapore adults who want to move more but have an irregular routine, changing schedules, or variable motivation, and already use Telegram. Recruit by this situation, not by diagnosis. Initial examples can focus on working adults aged 25–55, including busy parents.
 
-**Secondary (open/direct access):** Singapore residents aged 25–45 who are irregularly active — they know they should move more, occasionally do, but have no weekly routine. Busy professionals, parents, or students who would benefit from a gentle external nudge.
+**Future segment hypothesis:** employer-sponsored cohorts and people using a GP-issued Health Plan. Validate demand and suitability separately after the core experience earns repeat use.
 
-**Key traits (both tiers):**
+**Situations to design for:**
 
 - Motivated by immediate, tangible benefits (sleep, mood, energy) — not long-term metrics (BMI, VO₂ max)
 - Schedule-constrained: free windows vary week to week
@@ -68,17 +79,38 @@ Any of the following triggers a stop-or-pivot review before further investment:
 - Likely to abandon products that surface failure (missed streaks, red days on a calendar)
 - Face Singapore-specific friction (primary cohort especially): OT culture, humidity, kopitiam food environment, CNY/Ramadan/public holiday cycles
 
-### 1.4 Success Metrics — Phase 1 (Prototype)
+### 1.4 Success Metrics — Demo and subsequent validation
 
 | Metric | Target | Why It Matters |
 | :--- | :--- | :--- |
-| Conversation completion rate | ≥ 80% reach Week Card | Validates the flow doesn't have dead ends |
-| Calendar export rate | ≥ 50% of Week Cards | Signals the commitment device is working |
-| Return rate (week 2) | ≥ 50% | Proves the experience is worth repeating |
-| Goal completion rate | ≥ 40% over 4 weeks | The core outcome — did the user actually move? |
-| Tone perception | Qualitative: "supportive" > "nagging" | Validates the 3B framework and no-shame design |
+| Valid commitment rate | Provisional ≥ 80% of sessions where the user opts to plan | A user-confirmed activity, duration, day/time and location are persisted and shown; card emission alone is insufficient |
+| Calendar use | Observe manually in demo | Sending an `.ics` does not prove import or an enabled reminder; never count delivery as calendar adoption |
+| Follow-through rate | Provisional ≥ 40% over 4 weeks | Self-reported completion of due, non-superseded commitments; retain no-response as unknown and report response coverage separately |
+| Recovery follow-through | Track separately; establish baseline first | A revised plan counts as recovery only after the user reports doing it, not when a substitute is offered or accepted |
+| Return rate (week 2) | Provisional ≥ 50% of first-week planners | Report alongside completion; repeated chats alone do not establish value |
+| Perceived value and autonomy | Users can explain what Stride helped them do; supportive > pressuring | Ask whether remembering, deciding, or adapting became easier; do not infer readiness from button taps alone |
 
-Analytics instrumentation is deferred (see §6 Roadmap). Metrics measured manually during Phase 1. Phase 2 metrics are in §1.2.
+Demo evidence is a scripted walkthrough plus manual observations; these targets are not achieved results. Do not create a study or require participant recruitment for the current design work. Existing logs are diagnostic, not a reliable causal measurement system: date-keyed goal edits/pivots can create duplicate entries. Goal identity and supersession must be fixed before computing adoption or completion metrics from them. Report original-plan and adapted-plan completion separately, and never treat silence as non-completion.
+
+### 1.5 Behavioral mechanisms and their user benefit
+
+| Mechanism | Product behavior | Evidence the experience must expose |
+| :--- | :--- | :--- |
+| Readiness-sensitive coaching (TTM as a heuristic) | Explore with users who are unsure; offer concrete choices once they are open to acting | Declining or uncertainty never traps a user in a scheduling funnel; no stage labels shown |
+| Behavior, Barriers, Benefits (3B) | Offer a small move, remove the stated obstacle, connect to a benefit the user values | Each question changes the next useful action; no framework questionnaire |
+| Implementation intention | Confirm day/time and a practical location | The plan is clear enough to do without another decision |
+| Coping and confidence | Offer a smaller version when the user asks or signals doubt | User can accept or decline; low confidence is neither a diagnosis nor an outcome |
+| Reward reflection | Ask how the activity felt and reuse the user's own answer | Neutral and negative experiences are valid; never promise better sleep or mood |
+
+Frameworks explain design choices; their presence does not establish effectiveness. The existing confidence ruler also triggers coaching, so it is an intervention as well as a signal; A/B/C results cannot isolate its effect.
+
+### 1.6 Demo acceptance criteria and next priorities
+
+**P0 — this iteration:** concise value-led welcome with a start action; a readable plan with activity and schedule first; one calendar attachment with confidence choices integrated; `/plan` retrieves the saved plan and offers context-appropriate change, easier-plan, and completion actions. Free text always works. Actions from replaced plans must be rejected without changing the new plan. Completed outcomes cannot be counted twice by repeated button taps. Existing safety routing remains intact.
+
+**P0 — verification:** exercise new-user onboarding, returning-user plan retrieval, confirmed plan delivery, low confidence, a changed schedule, completion, stale buttons, and no saved plan using synthetic fixtures. State explicitly whether live Telegram delivery has been tested. No claim of higher real-world follow-through from offline tests.
+
+**Next, before outcome measurement:** stable goal IDs and explicit supersession; distinguish full completion, smaller-version completion, non-completion, and unknown; avoid counting unscheduled pivot offers as commitments. Add user-controlled pause/resume and reminder timing, then remove unnecessary setup questions based on observed friction. These are requirements, not features claimed as shipped here.
 
 ---
 
@@ -87,9 +119,9 @@ Analytics instrumentation is deferred (see §6 Roadmap). Metrics measured manual
 | Principle | Rule |
 | :--- | :--- |
 | Brevity is coaching | Max 80 words per message. Telegram is read on a phone. |
-| Avoid open questions | Always present 2–3 options; never ask "what are your goals?" |
+| Small choices when ready | Present 2–3 options for bounded planning decisions. Readiness and a user's refusal override conversion targets: exploratory questions and a graceful stop are valid. |
 | Invite counterproposal (in scope) | When presenting a closed menu of activity-related options (Stage 1 activities, time bands, interest examples), end with a soft hatch — e.g. *"or tell me something else that works for you"*. **Don't add the hatch on open-ended free-text questions** (name, neighbourhood, off-topic chat) where the user is already unconstrained. The point is to invite alternatives where the user might feel boxed in, not to perform optionality on every message. (DT9) |
-| Stay on goal, gracefully | Handle natural / off-track replies warmly, but always thread the conversation back to the next 3B step (Behavior → Barriers → Benefits). The conversation is always heading toward one chosen, scheduled, calendared activity. (DT9) |
+| Stay on goal, gracefully | Handle natural / off-track replies warmly and offer the next useful 3B step. If the user declines or is not ready, respect that; a calendar commitment is not compulsory. (DT9, DT37) |
 | Lead with warmth | Never open by surfacing missed goals or past failures. *(Note: the negotiated pivot flow, triggered by post-activity signals, proposes a forward-looking substitute without labeling what was missed. The rule is about opening framing and shaming — not about ignoring reality. See §4 Negotiated Pivot.)* |
 | Make benefits immediate | Payoffs must be felt *this week* (Energy, Sleep, Mood, Digestion). |
 | Autonomy | Default to user-led choices; suggestions/routes are opt-in only. |
@@ -98,13 +130,13 @@ Analytics instrumentation is deferred (see §6 Roadmap). Metrics measured manual
 | Crisis-aware | If a user expresses distress or self-harm, respond with empathy + Singapore crisis resources. Stop coaching. Defense in depth via deterministic regex pre-filter (D40). |
 | Private things stay private | Don't repeat personal info the user shared unless it's relevant to the current turn. |
 | Honesty over confidence | If unsure, say so. Don't invent events, studies, or times. |
-| TTM-aware language | Coaching language adapts to the user's readiness stage. **Precontemplation** → motivational interviewing, one open question before any options, the win is curiosity not commitment. **Contemplation** → lower-commitment options + exploratory framing. **Preparation** → build on recent efforts, concrete scheduling. **Action** → identity affirmation + slightly more ambitious options. **Maintenance** → variety, new challenge, long-term sustainability. Never label the stage to the user. |
+| TTM-aware language | Coaching language adapts to the user's readiness stage. **Precontemplation** → one gentle open question before options; curiosity can be the win. **Contemplation** → exploratory framing and easy choices. **Preparation** → concrete scheduling. **Action** → acknowledge effort and offer to repeat what worked. **Maintenance** → optional variety and enjoyment. Never label the stage or automatically increase difficulty. |
 | Rationale chip | When delivering a goal adjustment or negotiated pivot, include one short rationale sentence. Format: *"Why: [reason]."* Example: *"Why: consistency matters more than intensity this week."* Builds explainability and user autonomy. |
-| Negotiated pivot, not silence | When friction is detected (user signals non-completion or barrier), propose one smaller achievable alternative that preserves the behavioral streak. Do not default to silence or "try again next week." See §4 for the pivot flow. |
-| Reward memory capture | When a user returns after a recent completion (≤ 7 days), open with a reward memory question — *"How did it feel?"* — before presenting new options. Closes the habit loop; connects the experiential outcome to next-cycle motivation. |
-| Capacity calibration | Before presenting activity options, ask one brief question: *"How's your week looking — packed, or a bit more room?"* Right-size options to stated capacity: packed → shortest/home options; more room → moderate/novel. Skip during onboarding and when the user's message already signals capacity (e.g. "crazy week"). |
-| Coping planning | After day, time, and location are confirmed, ask *"What might get in the way of [activity] on [day]?"* Respond with a brief if-then: *"If [barrier], then [coping move]."* One exchange only. Evidence base: Gollwitzer (1999) implementation intentions. |
-| Identity-reinforcing completion language | When acknowledging activity completion, lead with identity (*"Someone who shows up for themselves — that's you 🌿"*) not action praise (*"Great job!"*). Connect to the user's stated motivation when available. |
+| Help adapting | When friction is detected, offer one easier alternative with a brief reason. The user can keep the original, propose something else, or stop. Planning a substitute does not preserve a completion streak. |
+| Reward memory capture | After completion, ask *"How did it feel?"* once, unless already answered. Reuse that answer in later options; allow no benefit or a negative experience. |
+| Capacity-aware options | Infer capacity from what the user says; otherwise offer one low-friction and two moderate options. Do not insert a standalone capacity question before a user can choose an activity. |
+| Adaptive coping planning | When the user names a barrier or signals low confidence, respond with a brief if-then coping plan and a smaller fallback. Do not make every user complete a barrier questionnaire before receiving their calendar commitment. Evidence base: Gollwitzer (1999) implementation intentions. |
+| Earned encouragement | Acknowledge the specific effort briefly. Do not assign an identity, pressure the user to maintain a streak, or promise a benefit they have not experienced. |
 
 ---
 
@@ -136,24 +168,26 @@ Between the post-activity check-in and the next weekly session, Stride monitors 
 
 When a friction signal is detected, Stride proposes one smaller achievable substitute before offering the normal weekly menu. Rules:
 
+**DT37 implementation:** accepting the offer preserves the original plan and ledger outcome while asking for a new day/time together. Only the confirmed replacement creates a ledger entry, with `pivoted: true`; it does not backdate an unscheduled goal. Full goal supersession remains a next priority before using ledger-derived outcome metrics.
+
 - The substitute must be meaningfully smaller: shorter duration, lower intensity, or a closer/more convenient form of the same activity.
-- Frame as streak-preserving: *"Even a 10-minute walk counts — and it keeps your streak going."*
+- Frame as a doable choice: *"Would a 10-minute walk fit better?"* Accepting a plan is not evidence of completing it.
 - Include a rationale chip: *"Why: consistency this week matters more than intensity."*
 - If the user accepts → proceed to Stage 2 normally to lock in day + time for the substitute.
 - If the user declines and proposes something else → D32 change-of-mind applies, accommodate cheerfully.
-- If the user declines with no counter → resume Stage 1 (full activity menu).
+- If the user declines with no counter → leave the original plan intact and end gracefully. Offer a new menu only if they still want to plan.
 - The pivot never names the original goal that was missed. It opens forward.
 
 ### Confidence Ruler (behavioural-science refinement)
 
-After the Week Card + `.ics` + (optional) event suggestion are delivered, the bot sends one hardcoded follow-up: *"One quick check — how sure do you feel about this?"* with three BTN options — `Not so sure` (score 3), `Pretty sure` (score 6), `Feeling good` (score 9). Free-text replies parse via `parseConfidence`. Rationale: self-efficacy (Bandura) is the strongest individual-level predictor of behaviour change, and pre-activity confidence gives a non-text signal to act on before the goal comes due.
+The Week Card's calendar message includes one optional fit check: *"Does this feel doable?"* with vertically arranged choices `Feels doable` (score 9), `Mostly doable` (score 6), and `Make it easier` (score 3). No separate questionnaire is sent. Existing labels and numeric replies remain understood by `parseConfidence`. This gives the user an immediate way to resize an unrealistic plan; the numerical scores are internal conventions, not a validated readiness assessment.
 
 - **Score < 6** → auto-trigger the existing pivot offer (reuses `computePivot(current_goal)` + `await_pivot_accept` machinery). Offered with a softer opener: *"Totally fine 🌿 How about this instead: ..."*.
-- **Score 6–7** → brief ack ("Good. I'll check in after.") + clear `pending_action`.
-- **Score 8–10** → brief ack ("Love that energy 🌿") + clear `pending_action`.
+- **Score 6–7** → acknowledge that the plan can be made easier; clear `pending_action` and show plan controls.
+- **Score 8–10** → brief acknowledgement; clear `pending_action` and show plan controls. Do not promise a proactive check-in to Arm C.
 - **Unparseable free-text reply** → clear `pending_action: await_confidence` and let the LLM handle the message naturally. The user is never trapped by the ruler.
 - The confidence score is persisted on the active ledger entry (`confidence` field) for retrospective Arm A/B analysis.
-- The ruler fires for all ablation arms — it's a measurement, not a coaching intervention.
+- The ruler appears for all ablation arms and also triggers an intervention. Do not describe it as a measurement-only control or infer its independent effect from those arms.
 
 ### TTM Stage Regression (behavioural-science refinement)
 
@@ -166,28 +200,28 @@ LLM-emitted `[TTM: ...]` markers continue to only trigger forward stage shifts (
 
 Implemented as a pure `decideRegression(stage, entries)` helper (testable via `scripts/verify-behavioural-changes.mjs`) plus a `maybeRegressTtm(chatId)` wrapper. Logs a `ttm_regression` structured event with `{ from, to, reason }`.
 
-### Stage 0: Capacity Check
+### Capacity-aware opening
 
-- **Purpose:** Right-size the week's options before presenting them.
-- **Rules:** On the first check-in turn, ask one brief question — *"How's your week looking — pretty packed, or a bit more room than usual?"* — with three BTN options (Packed week / Some room / Pretty open). Tailor Stage 1 options to the answer: packed → shortest-duration, home-based or near-home activities; more room → moderate duration or something new. Skip during onboarding; skip if the user's message already signals capacity.
+- **Purpose:** Right-size options without adding a separate decision before the user sees value.
+- **Rules:** Infer capacity from the opening message (e.g. “packed”, “tired”, or “busy” → the shortest/home option first). When capacity is unknown, offer one low-friction option plus two moderate alternatives. The onboarding completion response proceeds straight to tailored activity choices; it never asks a standalone capacity question.
 
 ### Stage 1: Warm Open (Behavior)
 
 - **Purpose:** Orient to the week ahead without guilt.
-- **Rules:** Offer 2–3 specific activity options (WHAT + suggested WHEN), tailored to capacity calibration and activity history. Each option distinct (different time of day, activity, or location). Always close with an explicit hatch inviting the user to counterpropose. (DT9) If activity history shows repeated non-completion of one activity type, vary the offering proactively — surface the barrier indirectly.
+- **Rules:** Offer 2–3 specific activity options (WHAT + suggested WHEN), tailored to inferred capacity and activity history. Each option distinct (different time of day, activity, or location). Always close with an explicit hatch inviting the user to counterpropose. (DT9) If activity history shows repeated non-completion of one activity type, vary the offering proactively — surface the barrier indirectly.
 - **Return-user opener (reward memory):** If the user has a completion in the last 7 days, open with *"How did [activity] feel?"* before presenting new options. Carry their answer into the option framing.
 - **Example:** *"Happy Monday, Wei Ling 🌿 Here are a few easy ways to move this week: 1) 15-min evening walk around Tampines, 2) 20-min yoga at home, 3) 10-min lunchtime walk near your workplace. Or tell me something else that fits your week better."*
 
 ### Stage 2: Narrow the Details (Barriers)
 
 - **Purpose:** Lock in specifics to remove friction.
-- **Rules:** Collect **Day**, **Time**, **Location**, and **Coping Plan** in order. Max 4 follow-up questions.
+- **Rules:** Collect a **Day + Time** slot, then confirm a default or user-selected **Location**. Ask for a coping plan only when friction or low confidence makes it useful. Target: no more than two follow-up questions before the Week Card.
 - **Clarification sub-steps (D3):**
   - **Ambiguous activity:** If the user's reply matches more than one option (e.g. "walk" when both evening walk and lunchtime walk were offered), ask which one before proceeding.
   - **Missing day or time:** If the user provides only a time (e.g. "9pm") without a day, or only a day without a time, ask for the missing detail. Never assume.
   - **Time-context alignment (D4):** Suggested times MUST match activity context — lunchtime walks 12–1pm, evening walks 7–9pm, morning yoga 7–9am.
-- **Location:** After day and time are confirmed, ask where the user plans to go. Suggest 2–3 specific nearby spots based on their neighbourhood (park, sports complex, named route) with a freeform hatch. For home-based activities (yoga, stretching, home workout), skip and use "Home". The answer feeds directly into the Week Card and `.ics` event.
-- **Coping plan:** After location is confirmed, ask: *"One thing — what might get in the way of [activity] on [day]?"* When they answer, respond with a brief if-then: *"If [barrier], then [coping move] — so you still get to check it off."* One exchange only. If the user brushes it off, accept warmly and proceed.
+- **Location:** For home-based activities, use "Home". For simple outdoor activity, default to “Near [neighbourhood]” and create the Week Card without another question. Ask for a specific location only when the user brings up location, asks for suggestions, or a named location would materially make the plan easier.
+- **Coping plan:** If the user names a barrier, respond with a brief if-then move and an affect fallback in the same Week Card response. If the post-card confidence score is low, offer the existing smaller pivot. Otherwise, do not ask a compulsory barrier question.
 
 ### Stage 3: Confirm + Benefits + Week Card + Event Suggestion
 
@@ -195,23 +229,22 @@ Implemented as a pure `decideRegression(stage, entries)` helper (testable via `s
 - **Rules (one message):**
   1. Brief positive affirmation (no new options, no questions).
   2. Personalized benefit statement: check the user's MEMORY.md and USER.md Notes for any stated motivation or concern (sleep, stress, energy, etc.) and use that to frame the `benefit` sentence in the Week Card. If no personal context is available, use the activity default:
-     - Evening walk → Better sleep tonight.
-     - Lunchtime walk → Better focus and energy in the afternoon.
-     - Morning walk → More energy by mid-morning.
-     - Yoga → Less tension and calmer mood all evening.
+     - Evening walk → A little time to unwind.
+     - Lunchtime walk → A break from your desk.
+     - Morning walk → A little movement to start your day.
+     - Yoga → Space for a gentle stretch.
   2b. *(Planned — negotiated pivot only)* If the activity is a substitute from the Negotiated Pivot flow, include a rationale chip before the Week Card JSON block: *"Why: [one-sentence reason adapted to the substitution context]."*
   3. **Week Card** as a ` ```json ` code block. The bot intercepts this and renders a formatted Telegram message + attaches a `.ics` file with a 30-min reminder.
-  4. **Post-card sign-off, then `.ics` last (hardcoded by `bot.js`, not the LLM):** the bot sends a closing message naming what the user should do next, then attaches the `.ics` as the *final* message so the CTA is the most prominent thing in the chat (DT13). Current copy: *"All set 🌿 Tap the calendar file below to save it with a 30-min reminder. Message me anytime — when plans change, after the activity to share how it went, or to start next week's check-in."* The `.ics` filename is derived from the activity (e.g. `15-min-evening-walk.ics`) so it's recognisable in the user's downloads. Hardcoded for predictability, zero API cost, and so wording evolves as automation lands. (DT10, DT13)
-  5. **(Future)** Event Suggestion: an HPB/OnePA community event near the user's neighbourhood, framed as a barrier-reducer or benefit-amplifier (D5/D6). Single inline link, no separate CTA. Skip silently if nothing fits. (Not implemented in current bot — see §6 Roadmap.)
+  4. **One useful plan message (DT37):** the `.ics` document caption contains the plan, any brief coping guidance, honest calendar-save instructions, and the optional confidence check. Attach its choices to the document; do not append a separate sign-off or confidence message. Explain that the user must open/import the file; Stride cannot verify a calendar save. `/plan` retrieves details and change actions later. Use an activity-derived filename.
+  5. **Optional event suggestion (implemented, secondary):** an enabled scout may send one relevant community option after the plan. Core plan delivery and its buttons must be available first. Do not imply a group event is part of the user's commitment or require a response. Request-only discovery is a later simplification to evaluate.
 
 **Change of mind (D32):** at any stage, accommodate cheerfully if the user wants to change activity, day, time, or any detail. Regenerate the Week Card if needed.
 
 ### Activity Completion Language
 
 When a user returns and reports completing their activity — either directly or via the post-activity check-in:
-- Lead with identity language: *"Someone who shows up for themselves — that's you 🌿"* rather than *"Great job completing your walk!"*
-- Connect to their stated motivation if available in USER.md Notes or MEMORY.md (e.g. sleep → *"Your body — and your sleep — will thank you"*).
-- One sentence max. Then move to the reward memory question (*"How did it feel?"*) to open the next check-in cycle.
+- Acknowledge the effort in one natural sentence, then ask *"How did it feel?"* unless they already told you.
+- Reuse the user's own observed benefit when available. Do not promise better sleep, assign an identity, or equate a planned substitute with completion.
 
 ---
 
@@ -228,7 +261,7 @@ Stride emits this JSON code block at Stage 3. The bot parses it and renders a fo
   "day": "Wednesday",
   "time": "7:30pm",
   "location": "Anywhere convenient",
-  "benefit": "Better sleep tonight"
+  "benefit": "A little time to unwind"
 }
 ```
 
@@ -248,7 +281,7 @@ A "Current context" header (today's day + time-of-day) is prepended at request t
 ### 5.3 Implementation Constraints
 
 - **Runtime:** Node.js 20+, ES modules.
-- **Bot framework:** [grammy](https://grammy.dev), long-polling. Webhook deployment is deferred until we have hosting.
+- **Bot framework:** grammy. Local development uses long-polling; production uses a Cloudflare Worker webhook, KV storage, and cron (§6).
 - **LLM:** OpenRouter (OpenAI-compatible API) via the `openai` SDK with a custom `baseURL`. Default model `nvidia/nemotron-3-nano-30b-a3b:free`, overridable via `OPENROUTER_MODEL` in `.env`.
 - **Persistence:** per-chat markdown files under `sessions/<chatId>/`. No database before ~50 active users.
 - **Secrets:** `.env`, never committed. `OPENROUTER_API_KEY` and `TELEGRAM_BOT_TOKEN` are server-side.
@@ -257,6 +290,16 @@ A "Current context" header (today's day + time-of-day) is prepended at request t
 ### 5.4 Add to Calendar (.ics)
 
 The Week Card produces a `.ics` file attached to the Telegram message after the formatted card. Includes event title, day/time (assumed SGT, D28), location, benefit as description, and a 30-min `VALARM` reminder. One file per Week Card. (D7)
+
+**Reliability contract (DT38):** resolve calendar times explicitly in Singapore
+time, independent of server timezone. A named weekday means its next future
+occurrence, including later today. Invalid hours/minutes and ambiguous times
+must produce a clarification, not a normalized or guessed time. Use the chosen
+activity duration (or a duration present in its label); ask if it is missing or
+unreadable. Escape iCalendar TEXT and fold UTF-8 content lines correctly. Resolve
+the instant once and reuse it for the saved goal and calendar. If delivery
+fails, expose a retry for that exact saved goal without creating another goal
+or moving a relative date.
 
 ### 5.5 Memory System
 
@@ -267,6 +310,13 @@ The Week Card produces a `.ics` file attached to the Telegram message after the 
 ### 5.6 Crisis Pre-Filter (D40)
 
 A deterministic regex runs over every incoming message *before* the LLM call. If matched, the bot replies with a hardcoded message containing verified Singapore crisis resources, logs the exchange to `MEMORY.md` with a `[CRISIS_FILTER_TRIGGERED]` marker, and skips the LLM. Defense in depth — a prompt-following failure can never leave a distressed user without support.
+
+The deterministic crisis and medical-emergency checks run before **all pending
+flow handlers**, profile writes, completion classification and other model
+calls. An acute match clears pending coaching/edit choices and pivots so their
+buttons cannot resume that interrupted flow. Record the engagement and pause
+proactive outreach until the user explicitly starts planning or confirms a new
+plan. Existing response copy and regex coverage are unchanged. (DT38)
 
 The regex and response text are kept in sync with the web prototype's `index.html:2135` reference.
 
@@ -307,7 +357,7 @@ Stride uses a layered safety architecture (Layer 1 → 1b → 2 → 3):
 
 Singapore crisis resources (verified, D40): **Samaritans of Singapore — call 1767, WhatsApp 9151 1767.** **mindline — call 1771.** Emergency: 995 (ambulance) / 999 (police).
 
-**Known gap (hard prerequisite before external pilot):** The 7-category taxonomy and L1–L3 escalation thresholds have not been reviewed by a Singapore-registered clinician. This review must be completed and documented here before any external user pilot. Per-chat evidence is captured to `sessions/<chatId>/safety_samples.jsonl` (Plan 030) on every non-L0 verdict — fields: ISO timestamp, chatId, category, level, redacted text (≤200 chars), model name. Export via `node scripts/export-safety-samples.mjs` for the clinician packet.
+**Known gap for a later external user pilot (not this demo):** The 7-category taxonomy and L1–L3 escalation thresholds have not been reviewed by a Singapore-registered clinician. This review remains a prerequisite for a later external user pilot; it is outside the current demo design work. Per-chat evidence is captured to `sessions/<chatId>/safety_samples.jsonl` (Plan 030) on every non-L0 verdict — fields: ISO timestamp, chatId, category, level, redacted text (≤200 chars), model name. Export via `node scripts/export-safety-samples.mjs` for the clinician packet.
 
 **Coaching-scope guardrails** (encoded in `SOUL.md` Boundaries — unchanged):
 - Scope boundary: wellness coach, not doctor / therapist / dietitian.
@@ -320,12 +370,13 @@ Singapore crisis resources (verified, D40): **Samaritans of Singapore — call 1
 ### 5.8 Onboarding (D22 → D23, structural gate DT14)
 
 - No upfront form. Chat starts immediately.
-- **Structural gate (DT14):** when `USER.md` Profile is empty, `prompts.js` injects an `ONBOARDING_PREAMBLE` immediately above SOUL.md in the assembled system prompt. The preamble overrides Stages 1–3 and tells the model: ask one onboarding question at a time (name → neighbourhood → interests), do not offer activities or schedules yet. This is structural, not soft — the prompt itself is different until Profile is filled. Once Profile has all three fields, `isNewUser()` returns false and the regular SOUL.md flow takes over on the next turn.
-- The model emits `ONBOARD_COMPLETE: {"name":"...","location":"...","interests":[...]}` on its own line at the end of the third onboarding answer. The bot strips it from the visible reply and writes the values into `USER.md`. The same turn proceeds into Stage 1 (warm open with 2–3 activity options).
+- **Current collection:** deterministic handling in `app.js` asks name → neighbourhood → interests → optional motivation (including Skip for now), saving each answer immediately. The start button opens the first missing question without treating its label as profile data. After motivation/skip, activity choices appear directly.
+- **Prompt fallback (DT14):** incomplete profiles receive `ONBOARDING_PREAMBLE` in `prompts.js`. Incremental profile markers and `ONBOARD_COMPLETE` remain supported for compatibility. Four setup answers are currently required, including a motivation answer or skip; the ≤2 follow-up target starts after activity selection, not at initial signup.
 
 ### 5.9 Commands
 
-- `/start` — greet the user and set expectations (5-minute weekly chat that ends with a calendar reminder). **Non-destructive** — does not clear an existing profile. Returning users see the greeting and can pick up where they left off on their next message.
+- `/start` — concise value-led welcome and a `Plan my week` button. Returning users with a saved plan also see `View my plan`. Non-destructive; preserves profile and current plan.
+- `/plan` — retrieve the saved activity, day/time in SGT, location and benefit without a model call. Offer `Change time` and `Make it easier`; when due, also offer `I did it`. With no plan, show a useful empty state and `Plan my week`. Do not schedule a replacement or claim completion until the user acts.
 - `/reset` — explicitly clear profile, conversation memory, and any pending profile-edit action. The user has to opt into wiping their state.
 - `/profile` — show the current profile (Name / Neighbourhood / Interests) with an inline keyboard for editing each field. Tapping "Edit X" sets `pending_action` in `state.json` and asks for the new value; the user's next message updates `USER.md` and the menu re-renders. (DT15 / Plan 012)
 - `/interests` — shortcut: directly puts the chat in `edit_interests` mode and asks for a comma-separated list. Same persistence path as `/profile` → Edit Interests. (DT15 / Plan 012)
@@ -336,11 +387,15 @@ The `/start` greeting itself is hardcoded copy (not LLM-generated) so it's predi
 
 ### 5.10 Timezone
 
-Hardcoded SGT (UTC+8). Stride is Singapore-focused; multi-timezone support is deferred. (D28) The Node.js process is assumed to run in SGT — `Date` arithmetic in `weekCard.nextOccurrence` and `scheduler.js` uses local time. If deploying to a non-SGT host, set `TZ=Asia/Singapore` in the environment.
+SGT (UTC+8) is explicit for calendar resolution, scheduled-date keys, prompt
+time context, weekly nudges and scheduler date windows. These must behave the
+same under UTC and Asia/Singapore hosts, including Workers. The application
+must not require a process `TZ` setting for those behaviors. Multi-timezone
+support remains deferred. (D28, DT38)
 
 ### 5.11 Inline-keyboard quick-replies (DT16, plan 013)
 
-For bounded choices in the conversation flow (Stage 1 activity options, Stage 2 day, Stage 2 time, onboarding interests), the LLM emits each option as a `[BTN: <option text>]` marker on its own line. `weekCard.extract()` strips these from the visible reply and returns the labels; `bot.js` renders them as a Telegram inline keyboard attached to that message.
+For bounded choices in the conversation flow (Stage 1 activity options, Stage 2 combined day-and-time slots, onboarding interests), the LLM emits each option as a `[BTN: <option text>]` marker on its own line. `weekCard.extract()` strips these from the visible reply and returns the labels; `bot.js` renders them as a Telegram inline keyboard attached to that message.
 
 - Callback data uses a `pick:<turn>:<index>` scheme. `pick_turn` increments on every new keyboard so taps on stale buttons (rendered turns ago and still visible up the chat) are politely rejected with *"That choice has expired."*
 - On a successful tap: the bot removes the keyboard from the source message, echoes the choice as `✓ <text>`, and runs the same `processUserText()` pipeline as if the user had typed it.
@@ -362,6 +417,24 @@ The bot runs an in-process scheduler that ticks every 15 minutes (and once on bo
 **Ablation Arm C:** users assigned to Arm C have proactive nudges suppressed. The scheduler checks the arm assignment in `state.json` before firing any proactive message. Post-card sign-off and `.ics` calendar alarms are unaffected.
 
 **State storage:** per-chat `sessions/<chatId>/state.json`. Schema documented in `chatStore.js`. Includes `current_goal` (overwritten on change-of-mind, which also resets `reminders_sent`), `reminders_sent` (dedup keys `pre_YYYY-MM-DD` / `post_YYYY-MM-DD`), `last_user_message_at`, `last_weekly_nudge_at`.
+
+**Pending-flow protection (DT38):** post-activity and weekly coaching prompts
+wait while another interaction owns `pending_action`; a later tick retries
+without marking an unsent reminder as sent. Re-read state before claiming the
+check-in so an in-flight edit is not overwritten. Delayed check-ins name the
+scheduled date instead of saying “today.” Existing completed-goal, Arm C and
+once-only suppression remain in force.
+
+The optional fit question must not block follow-through indefinitely: when a
+post-check-in is due, the same goal's `await_confidence` may expire only after
+at least 30 minutes without user engagement. Never expire profile, appointment,
+pivot or rescheduling flows this way. Perform expiration under the shared chat
+lock, after rechecking goal identity, and never while coaching is paused. Old
+confidence buttons then reject rather than changing the new check-in state.
+
+The shared lock serializes one process/Worker isolate; KV re-reads reduce races
+but are not atomic claims across isolates. Exactly-once cross-isolate delivery
+is not guaranteed by this demo implementation.
 
 **Honest limit:** in-process scheduler only fires while the bot is running. If the process is down at T−60min, the pre-reminder doesn't fire (the `.ics` calendar reminder still does — that's an OS-level alarm). Post-checkin and weekly nudge are caught up on next boot. Production fix: deploy to a 24/7 host. (DT11)
 
@@ -407,6 +480,24 @@ Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are
 
 ---
 
+### 5.14 Telegram frontend contract (DT37)
+
+- **Hierarchy:** short eyebrow, activity as the heading, date/time before location, optional benefit last. Avoid repeating a duration already in the activity name. Use line breaks and descriptive labels rather than decorative emoji on every line.
+- **Delivery:** one `.ics` message contains the core plan and optional fit choices. Keep Telegram HTML escaped and document captions within platform limits; preserve any meaningful coping guidance in visible text if it needs a separate message.
+- **Controls:** full-width short labels on mobile; at most three contextual choices per keyboard. Preserve free text and explicit change requests. `/plan` is the stable return point; keep personal profile fields and research labels out of it.
+- **Trust:** say `saved in Stride` only for persisted state; never say `added to your calendar` when merely delivering a file. A failed calendar parse is an unresolved scheduling state, not “All set.”
+- **Action integrity:** bind plan actions and confidence choices to the goal version. Expired actions explain how to retrieve the current plan; repeated completion taps cannot change another goal or record another outcome. Merely viewing `/plan` does not erase an in-progress profile edit or alter a goal.
+- **State coverage:** new user, current future plan, due plan, completed plan, no plan, superseded button, and calendar-unavailable state. Native Telegram controls are the frontend; the frozen web prototype is not changed in this iteration.
+
+**Reply and delivery integrity (DT38):** negative or mixed confidence/pivot
+replies must never be counted as positive consent just because they contain a
+positive word. Ambiguity gets clarification. An explicit activity-completion
+report for a due goal also works while awaiting confidence; generic “yes” must
+not become a completion outside a completion question. Profile edits retain
+ownership of ordinary text. Overflow text is split on word and safe character
+boundaries, never emitting an empty or over-limit Telegram message. A failed
+calendar send is recoverable from `/plan` and does not duplicate ledger entries.
+
 ## 6. Roadmap
 
 ### Production deployment (v0.1)
@@ -417,9 +508,10 @@ Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are
 
 ### Currently in the bot
 
-- 3-stage (+ Stage 0) conversation flow + onboarding
+- 3-stage conversation flow + capacity-aware opening + onboarding
 - Week Card → formatted message + `.ics` attachment
-- Hardcoded post-card sign-off (DT10)
+- Integrated plan caption, calendar-save instructions and optional fit choices (DT37)
+- `/plan` retrieval with goal-versioned change, easier-plan, and due-completion controls; no model call needed to view a saved plan (DT37)
 - Per-chat markdown storage (USER.md / MEMORY.md / daily archive)
 - Per-chat scheduler state (`state.json`)
 - File-assembled system prompt (AGENTS.md / SOUL.md / USER.md / MEMORY.md)
@@ -442,8 +534,8 @@ Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are
 - **Quarterly auto-report** — scheduler sends progress report automatically on quarterly cadence; GP intent detection via conversational regex pattern (plan 021)
 - **`/autoreport` command** — user preference menu (Off / Monthly / Quarterly / Before appointment); `report_schedule` field in state.json; appointment-date `pending_action` flow (plan 022)
 - **Safety Layer 2 LLM classifier** — 7-category taxonomy, 4 escalation levels (L0–L3), fail-open design; wired before LLM call in `processUserText` (plan 023)
-- **Stage 2 location collection** — ask location after day + time; inject into Week Card JSON and `.ics` event; home-based activities default to "Home" (plan 023/024)
-- **Behavioral design improvements** — reward memory capture, capacity calibration (Stage 0), coping planning (implementation intentions), personalized benefit vivification, identity-reinforcing completion language, barrier anticipation, Precontemplation TTM stage (plan 024)
+- **Stage 2 location collection** — specific locations feed the Week Card and `.ics`; home-based activities default to "Home" (plan 023/024)
+- **Behavioral design improvements** — reward reflection, capacity-aware options, adaptive coping planning, modest personalized benefits, specific encouragement, barrier anticipation and readiness-sensitive language (plans 024/054/055; DT37 replaces mandatory identity praise).
 - **Auto-detect completion from ambiguous check-in replies** — LLM classifier (`classifyCheckin`) fires when regex returns null; same fail-open pattern as safety classifier; writes completion to ledger and transitions pivot state (plan 025)
 - **HPB/OnePA event suggestion** — after Week Card delivery, a web-search-capable scout model (`perplexity/llama-3.1-sonar-large-128k-online` via OpenRouter) searches for relevant group events in Singapore; validated result sent as follow-up; controlled by `EVENT_SCOUT_MODEL` env var (plan 026)
 - **Webhook fast-200 + update_id dedup** — webhook handler always returns 200; duplicate `update_id`s are skipped via 5-min KV dedup window so Telegram retries no longer double-process replies (plan 028, partial — per-chat snag throttle deferred to plan 029)
@@ -459,8 +551,10 @@ Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are
 | Item | Status |
 | :--- | :--- |
 | Safety Layer 2 clinician taxonomy review (required before external pilot) | `[planned — packet shipped plan 033; awaiting clinician engagement and sign-off]` |
-| Set `SAFETY_MODEL` to a paid OpenRouter model in production wrangler config | `[planned — knob shipped plan 030; pick model at deploy time]` |
-| Verify + flip on `EVENT_SCOUT_MODEL` via `scripts/verify-event-scout.mjs` | `[planned — script shipped plan 031]` |
+| Set `SAFETY_MODEL` in the deployment config | `[configured — deepseek/deepseek-v4-pro in wrangler.toml; does not establish live effectiveness]` |
+| Configure event discovery | `[configured — perplexity/sonar in wrangler.toml; live availability not re-tested in this design iteration]` |
+| Stable goal identity, supersession and partial/unknown outcomes | `[next — required before outcome measurement; accepting a pivot no longer writes an unscheduled goal or marks the original false]` |
+| User-controlled reminder pause/resume and timing | `[next — preserve profile and current plan]` |
 | Ablation readout — statistical comparison of Arm A vs Arm B retention | `[planned]` |
 
 ### Agentic roadmap (phase 4)
@@ -507,17 +601,17 @@ See `../stride-prototype/PRD.md` for those features as historical reference.
 
 ### 7.1 Positioning
 
-Stride is an AI behavioral coach that bridges the clinic-to-home gap in Singapore's Healthier SG infrastructure. Three behaviors competitors don't have:
+Current positioning is the commitment-and-follow-through promise in §1. Employer/clinical positioning below is a future hypothesis. Three capabilities to evaluate together:
 
 1. **Friction detection before failure** — Stride notices a problem while it's still recoverable and proposes a swap, rather than waiting for a missed goal.
-2. **Negotiated pivot** — Stride proposes a smaller achievable substitute that preserves the behavioral streak, rather than defaulting to silence or re-scheduling.
+2. **Negotiated pivot** — Stride offers a smaller achievable substitute while preserving the user's choice. Success is doing the adapted activity, not merely accepting it.
 3. **Explainable coaching** — rationale chips ("Why: consistency matters more than intensity this week") build user trust and long-term autonomy rather than dependence on the coach.
 
-Not a tracking app — a recovery negotiator.
+The integrated experience must make starting and adapting easier. Competitor exclusivity and outcome superiority have not been established.
 
 ### 7.2 Go-to-market: employer-led wedge
 
-Primary acquisition channel: Singapore employers offering wellness benefits under MOM guidelines or insurance-linked programs.
+Future acquisition hypothesis: Singapore employers offering wellness benefits. This is not the demo's validated channel.
 
 - **Entry point:** HR/benefits decision-maker at mid-to-large Singapore employers (200–2,000 employees)
 - **End users:** employees referred through the company wellness program
@@ -528,11 +622,11 @@ Primary acquisition channel: Singapore employers offering wellness benefits unde
 
 GPs prescribe Health Plans → Stride executes the coaching layer between visits → Behavioral Progress Report feeds back to the GP at the next Healthier SG check-in → Stride becomes the system of record for patient effort in the Healthier SG workflow.
 
-This is not the current focus. It is the endgame that shapes product decisions: why the primary audience is 35–55 at-risk rather than 25–45 irregularly active; why the Behavioral Progress Report is in the roadmap.
+This is not the current focus and does not determine demo requirements. Validate the primary user value first; a future clinical or employer workflow needs its own discovery and requirements.
 
 **Scope boundary preserved:** the Behavioral Progress Report is a behavioral log — it records what the user committed to, whether they reported completion, and streak data. It does not include clinical assessments, diagnoses, or health recommendations. Stride remains a wellness coach, not a clinician.
 
-### 7.4 Commercial targets (month 18)
+### 7.4 Future commercial assumptions (month 18; unvalidated)
 
 | Metric | Target |
 | :--- | :--- |

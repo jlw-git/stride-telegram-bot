@@ -92,15 +92,9 @@ try {
   const state = await readState(chatId);
   check("motivation saved deterministically", profile.motivation, "More energy");
   check("profile complete after motivation", Boolean(profile.name && profile.location && profile.interests.length && profile.motivation), true);
-  check("capacity buttons sent after onboarding", sent.at(-1)?.buttons, true);
-  check("capacity choices stored", state.pending_choices, ["Packed week", "Some room", "Pretty open"]);
-  check("awaiting capacity state set", state.pending_action, "await_capacity");
-
-  await send("Some room");
-  const stateAfterCapacity = await readState(chatId);
-  check("capacity answer returns activity buttons", sent.at(-1)?.buttons, true);
-  check("capacity state cleared after activity menu", stateAfterCapacity.pending_action, null);
-  check("activity choices replace capacity choices", stateAfterCapacity.pending_choices, ["15-min easy run", "Bedok jog – 20 min", "10-min recovery walk"]);
+  check("activity buttons sent immediately after onboarding", sent.at(-1)?.buttons, true);
+  check("activity choices use a moderate default", state.pending_choices, ["15-min easy run", "Bedok jog – 20 min", "10-min recovery walk"]);
+  check("no standalone capacity state set", state.pending_action, null);
   check("no LLM calls during onboarding", llmCalls, 0);
 } finally {
   await rm(join(process.cwd(), "sessions", String(chatId)), { recursive: true, force: true });

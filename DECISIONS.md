@@ -890,3 +890,87 @@ Concretely:
 **Decision:** `llmRetry.callWithRetry` is now the sole retry/timeout policy: it passes `{ timeout, maxRetries: 0 }` to the SDK, uses a default 15s per-request timeout with a 25s total deadline, and still retries only transient 408/429/5xx/network/timeout failures. Safety classifiers use shorter 6s / 10s limits because they fail open and must not block the coaching turn. The main conversation path starts and refreshes Telegram's typing indicator during model work. The Worker catch path sends a final fallback message when an unexpected webhook handler error would otherwise be acknowledged as HTTP 200 with no user-visible response.
 
 **Verification:** `scripts/verify-llm-retry.mjs` covers transient retry, non-retry 400s, timeout-shaped failures, retry exhaustion, and SDK request options (`maxRetries: 0`, bounded `timeout`).
+
+---
+
+### DT36: Fast commitment before optional coaching detail (Plan 054)
+
+**Context:** The original behavioural flow asked a standalone capacity question,
+then activity, day, time, location, and a compulsory coping-plan question before
+the Week Card. The individual mechanisms were defensible, but together made the
+user earn the core value—the calendar commitment—through too many turns.
+
+**Decision:** Preserve the mechanisms while making them adaptive. Capacity is
+inferred from the opening message rather than asked as its own turn; onboarding
+ends with an activity menu; Stage 2 offers combined day-and-time slots; simple
+outdoor plans default to `Near [neighbourhood]` and home activities to `Home`;
+and coping plans activate only after explicit friction, a named barrier, or a
+low confidence score. The target is a Week Card in at most two follow-up
+questions after activity selection.
+
+**Why this lives on:** The value proposition is commitment and follow-through,
+not a comprehensive coaching interview. A smaller committed action, supported
+by the existing confidence/pivot loop, is more valuable than collecting every
+behavioural signal up front.
+
+**Outcome:** PRD §2/§4 and SOUL.md define the fast-commitment flow. Deterministic
+onboarding in `app.js` goes directly from motivation to tailored activity
+choices; the legacy capacity pending state remains only for in-flight chats.
+Plan 054 records the scope and verification.
+
+---
+
+### DT37: Make the commitment loop the product and the plan the return point (Plan 055)
+
+**Context:** The demo is intended to improve commitment and follow-through, but
+the PRD leads with employer and clinical aspirations. Telegram delivers a plan
+file followed by a separate confidence question, while returning users must
+search old messages and type a request to retrieve or change their plan.
+
+**Decision:** Lead with one doable activity that fits the week, and help adapting
+it. Treat clinical/employer plans and framework efficacy as future hypotheses.
+Define completion and recovery separately from card delivery, confidence, and
+conversation return. Existing date-keyed ledger limitations must be resolved
+before those metrics are used as evidence.
+
+The active frontend remains Telegram. Give `/start` a direct action; consolidate
+the Week Card, save instructions and optional confidence choices; add `/plan`
+with contextual change, easier-plan and due-completion controls. Bind controls
+to the current goal version and reject stale actions. Use calm hierarchy,
+mobile-readable button rows, and specific encouragement. The user can type or
+decline at any point. No stage labels, streak pressure, or promised benefits.
+
+**Precedence:** Supersedes D19's blanket rejection of completion buttons only
+for an already-due plan; no premature Done button at commitment. Updates DT13's
+separate sign-off/calendar sequence and Plan 034's separate confidence prompt.
+Does not change safety routing or authorize a deployment.
+
+**Verification:** Plan 055 records implementation and synthetic interaction
+checks. Offline tests establish UI/state correctness, not improved behavior.
+
+---
+
+### DT38: Fix verified state, calendar and delivery failures (Plan 056)
+
+**Context:** The September 7 verification passed the existing suite and four
+live model probes but reproduced safety-filter bypasses in pending flows,
+host-timezone calendar errors, invalid-time normalization, incorrect duration,
+negation mistakes, reminder/edit collisions, lost typed completion, and an
+overflow path that stopped calendar delivery.
+
+**Decision:** Fix those mechanisms directly and add regression cases. Run
+deterministic acute checks before any pending handler; preserve negation and
+clarify mixed consent; recognize explicit due completion beyond the check-in
+state; use explicit Singapore date/time arithmetic; validate calendar inputs
+and duration; keep scheduler prompts from overwriting active interactions;
+bound all overflow chunks and retry calendar delivery against the saved goal.
+Preserve existing safety response copy and coverage. No model change or deploy.
+Acute input also records engagement and pauses proactive outreach until an
+explicit planning restart or newly confirmed plan. A due check-in may retire
+an unanswered, same-goal optional confidence prompt after 30 quiet minutes;
+other active interactions remain protected. Shared locking is isolate-local,
+not a cross-isolate KV transaction.
+
+**Verification:** rerun the reported reproductions, offline suite and production
+dry-run build. Real Telegram rendering and device-calendar import remain
+separate checks; do not infer user-outcome improvement from technical tests.
