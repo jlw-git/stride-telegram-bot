@@ -29,7 +29,9 @@ errors only:
   (model unknown), or any error whose response indicates a content policy
   block. Those are programmer/config errors — backoff hides them.
 - Bounded: max 2 retries (3 attempts total). Backoff `300ms → 900ms` with
-  ±20% jitter. Total worst-case added latency ≈ 1.4s.
+  ±20% jitter when no longer provider cooldown applies. DT40 adds respect for
+  `Retry-After` / `retry-after-ms`; do not retry when the wait cannot fit the
+  remaining total deadline.
 - Bounded latency: each SDK request gets an explicit timeout and
   `maxRetries: 0`; `llmRetry.js` owns retry policy so a hung upstream call
   cannot inherit the SDK's 10-minute default.
@@ -81,8 +83,9 @@ action (`/report`-intent), not a model-side outage.
 ## Risks
 
 - **Retry-amplifies-throttling:** OpenRouter 429s could be made worse by
-  retrying. Mitigated by capping at 2 retries and starting at 300ms — well
-  under typical throttle windows.
+  retrying too soon. Capping retries alone did not prevent this: Plan 058
+  reproduced exhaustion before a two-second provider cooldown expired. DT40
+  now waits at least the advertised cooldown within the total deadline.
 - **Lost error visibility:** 30s throttle means a user re-sending three
   times during an outage only sees one snag message. They'll likely give up
   for a minute, which is fine. Logs still capture all errors.

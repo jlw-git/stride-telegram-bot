@@ -29,6 +29,18 @@ The same core ([`app.js`](app.js)) runs in two shells:
 Telegram via [grammy](package.json); LLM calls via the OpenAI SDK pointed at
 OpenRouter. Storage is abstracted behind [`storage.js`](storage.js).
 
+The production webhook awaits the full handler and registers that same handled
+promise with `ctx.waitUntil` for disconnect grace. grammY's separate 10-second
+timeout is disabled: it could send a failure message while coaching continued.
+LLM deadlines instead cover each complete request, including response-body
+parsing. Overlapping duplicate update IDs share their in-flight work within an
+isolate; KV claim failures return retryable HTTP 503 before coaching begins.
+Actual handler errors are acknowledged with HTTP 200 after error recovery.
+Both entrypoints use `telegramBot.js` to bound Telegram calls to 15 seconds;
+local long polls request 10 seconds. LLM retries respect provider cooldowns,
+and unusable model output is retried once before accepting effects (DT39/DT40,
+Plans 057/058). Cross-isolate KV claims remain non-atomic.
+
 ## Message-handling pipeline
 
 When a message arrives, `processUserText` → `processUserTextInner` in

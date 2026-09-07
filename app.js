@@ -56,6 +56,19 @@ function log(event, data = {}) {
   console.log(JSON.stringify({ ts: new Date().toISOString(), event, ...data }));
 }
 
+// A successful HTTP response may still contain unusable model output. Parse
+// before accepting any side effects; only a visible reply or a card can finish
+// a turn. Card details are validated by the existing clarification flow below.
+function parseCoachCompletion(completion) {
+  const message = Array.isArray(completion?.choices) ? completion.choices[0]?.message : null;
+  const text = typeof message?.content === "string" ? message.content.trim() : "";
+  const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
+  const extracted = toolCalls.length
+    ? extractFromToolCalls({ content: text, tool_calls: toolCalls })
+    : extract(text);
+  return { text, extracted, usable: Boolean(extracted.cleaned || extracted.card) };
+}
+
 function startChatActionLoop(ctx, action = "typing", intervalMs = 4_000) {
   let stopped = false;
   const send = () => {
@@ -1007,7 +1020,7 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
   }
 
   let assistantText = "";
-  let coachMessage = null;
+  let coachResponse = null;
   const stopTyping = startChatActionLoop(ctx);
   try {
     const system = await buildSystemPrompt(chatId, { toolMode, userText, retrieval: features.retrieval });
@@ -1030,27 +1043,25 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
       params.tool_choice = "auto";
     }
     const completion = await callWithRetry(llm, params, { label: "coaching" });
-    coachMessage = completion.choices[0]?.message ?? null;
-    assistantText = coachMessage?.content?.trim() || "";
+    coachResponse = parseCoachCompletion(completion);
 
-    // A tool-only response (tool_calls present, no visible text) is valid — do
-    // not treat it as empty. Retry only when there's neither text nor a tool call.
-    if (!assistantText && !(coachMessage?.tool_calls?.length)) {
-      console.warn("Empty completion, retrying once:", {
-        finish_reason: completion.choices[0]?.finish_reason,
-        usage: completion.usage,
-        raw_message: completion.choices[0]?.message,
+    // A tool-only card is valid, but unknown tools, malformed arguments and
+    // internal markers alone do not give the user a reply. Recover once using
+    // the same bounded retry as an empty completion, before persisting effects.
+    if (!coachResponse.usable) {
+      console.warn("Unusable completion, retrying once:", {
+        finish_reason: completion?.choices?.[0]?.finish_reason,
+        usage: completion?.usage,
       });
       const retry = await callWithRetry(llm, params, { label: "coaching_empty_retry" });
-      coachMessage = retry.choices[0]?.message ?? null;
-      assistantText = coachMessage?.content?.trim() || "";
-      if (!assistantText && !(coachMessage?.tool_calls?.length)) {
-        console.warn("Retry also empty:", {
-          finish_reason: retry.choices[0]?.finish_reason,
-          raw_message: retry.choices[0]?.message,
+      coachResponse = parseCoachCompletion(retry);
+      if (!coachResponse.usable) {
+        console.warn("Retry also unusable:", {
+          finish_reason: retry?.choices?.[0]?.finish_reason,
         });
       }
     }
+    assistantText = coachResponse.text;
   } catch (err) {
     console.error("OpenRouter error:", err);
     if (await shouldSuppressSnag(chatId)) {
@@ -1064,9 +1075,7 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
     stopTyping();
   }
 
-  const hasToolCalls = (coachMessage?.tool_calls?.length || 0) > 0;
-
-  if (!assistantText && !hasToolCalls) {
+  if (!coachResponse.usable) {
     if (await shouldSuppressSnag(chatId)) {
       log("snag_throttled", { chatId, kind: "empty" });
     } else {
@@ -1083,7 +1092,7 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
   // paths. If tool mode is on but the model emitted markers in text anyway,
   // fall through to marker parsing — belt and suspenders during rollout.
   const { card, onboard, onboardName, onboardLocation, onboardMotivation, buttons, ttmStage, cleaned } =
-    hasToolCalls ? extractFromToolCalls(coachMessage) : extract(assistantText);
+    coachResponse.extracted;
 
   // Incremental onboarding saves — persist name/location/motivation as soon as
   // collected so USER.md is accurate on the next turn and the model sees
@@ -1139,7 +1148,10 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
   if (cleaned && !card) {
     const opts = { parse_mode: "Markdown" };
     if (buttonKeyboard) opts.reply_markup = buttonKeyboard;
-    await ctx.reply(cleaned, opts).catch(async () => {
+    await ctx.reply(cleaned, opts).catch(async (err) => {
+      // Plain text repairs Telegram formatting rejection. Rate limits,
+      // transport errors and server failures must not cause a blind resend.
+      if (err?.error_code !== 400 || !/can't parse entities/i.test(err.description ?? "")) throw err;
       const plain = { ...opts };
       delete plain.parse_mode;
       await ctx.reply(cleaned, plain);
@@ -1626,8 +1638,14 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
       return;
     }
     await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
-    await ctx.answerCallbackQuery();
-    await ctx.reply(`✓ ${choice}`);
+    // The selected answer is already consumed. Cosmetic feedback must not
+    // discard it when a callback expires or its short echo cannot be sent.
+    await ctx.answerCallbackQuery().catch((err) => {
+      log("quick_reply_feedback_failed", { chatId, method: "answerCallbackQuery", message: err?.message ?? String(err) });
+    });
+    await ctx.reply(`✓ ${choice}`).catch((err) => {
+      log("quick_reply_feedback_failed", { chatId, method: "sendMessage", message: err?.message ?? String(err) });
+    });
     await processUserTextInner(ctx, chatId, choice, llm, model, scoutModel, safetyModel, toolMode, features);
   });
 

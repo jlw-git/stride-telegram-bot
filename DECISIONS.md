@@ -974,3 +974,68 @@ not a cross-isolate KV transaction.
 **Verification:** rerun the reported reproductions, offline suite and production
 dry-run build. Real Telegram rendering and device-calendar import remain
 separate checks; do not infer user-outcome improvement from technical tests.
+
+---
+
+### DT39: Report actual failures, not the webhook's shorter timeout (Plan 057)
+
+**Context:** The recurring “Hmm, my line went quiet for a sec” message has two
+error paths. The Worker used grammY's default 10-second throwing timeout around
+a pipeline whose safety and coaching calls can legitimately take longer. That
+timeout rejects without cancelling the handler, so it can send an apology while
+the real response is still being generated. Separately, the installed OpenAI
+SDK clears its request timer when headers arrive, leaving response-body parsing
+outside DT35's intended deadline.
+
+**Decision:** Disable the framework timeout and await the actual handler through
+its existing error catch. Register that complete promise with `ctx.waitUntil`
+to allow Cloudflare's disconnect grace, while still awaiting it before sending
+the HTTP response. Do not immediately acknowledge and move the whole pipeline
+into the 30-second background window. Keep update deduplication and real-error
+recovery. Enforce each existing LLM attempt budget around the full completion
+promise, abort the request on expiry, and bound retries by the total deadline.
+No model switch or change to safety/coaching policy.
+
+**Verification:** offline Worker tests exercise slow successful replies, genuine
+failures, deduplication and promise lifetime; retry tests cover delayed response
+bodies using the real SDK and fake transport. Run the full suite and Worker
+dry-run build. Production incidence remains unverified without live logs.
+
+**References:** [grammY webhook options](https://grammy.dev/ref/core/webhookoptions)
+and [Cloudflare request lifetime](https://developers.cloudflare.com/workers/platform/limits/#duration).
+
+---
+
+### DT40: Verify failures across the production request boundaries (Plan 058)
+
+**Context:** Earlier verification mocked the model or invoked the conversation
+handler directly, missing the enclosing webhook timeout. The follow-up fault
+injection pass exercises real SDK/framework code with synthetic transports,
+response bodies, clocks and storage. It also reproduced grammY scheduling a
+500-second timeout for a stalled Telegram typing request, which the conversation
+awaits before invoking safety/coaching.
+
+**Decision:** Centralize Bot construction with an explicit 15-second transport
+timeout for both entrypoints. Use a 10-second local long-poll timeout so normal
+polling fits within that limit. Add regressions for slow/failed transport,
+concurrent updates, provider throttling and delivery errors. Record reproduced
+failures separately from known distributed-system limits; do not treat offline
+passes as evidence about production error rates.
+
+The fault tests also reproduced simultaneous webhook claims processing twice,
+claim errors escaping the HTTP handler, provider cooldowns ignored by retries,
+malformed/unsupported model outputs ending in silence or exceptions, lost
+button selections after optional acknowledgement errors, and blind text resends
+after non-format Telegram failures. Coalesce each in-flight update within the
+Worker isolate and return retryable 503 when its KV claim fails before side
+effects. Respect `Retry-After` (seconds/date) and `retry-after-ms`; never retry
+earlier than the provider allows or beyond the total deadline. Validate model
+output before accepting tool/marker side effects; use the existing single
+empty-response retry if it cannot produce a conversational reply or valid card.
+Keep selected-answer processing independent of callback/echo acknowledgement.
+Retry plain text only for Telegram's explicit 400 entity-parse rejection.
+Cross-isolate KV claims remain non-atomic and ambiguous network delivery cannot
+guarantee exactly-once messages.
+
+**Verification:** Plan 058 records failing probes, fixes and final suite/build
+results. No deployment or live Telegram messages are required for this pass.

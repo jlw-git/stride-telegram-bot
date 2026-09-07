@@ -42,7 +42,67 @@ function backoffDelay(attempt, baseDelayMs, jitterRatio) {
   return Math.max(0, Math.round(base + jitter));
 }
 
+function responseHeader(err, name) {
+  const headers = err.headers ?? err.response?.headers;
+  if (!headers) return null;
+  if (typeof headers.get === "function") return headers.get(name);
+  const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === name);
+  return entry?.[1] ?? null;
+}
+
+function numericDelay(value, multiplier) {
+  if (value == null) return null;
+  const text = String(value).trim();
+  // Reject partially numeric values rather than treating "2garbage" as 2s.
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) return null;
+  return Math.ceil(Number(text) * multiplier);
+}
+
+function providerRetryDelay(err) {
+  // Preserve the SDK's millisecond-header precedence now that SDK retries are
+  // disabled. It exposes plain header objects; other transports use Headers.
+  const milliseconds = numericDelay(responseHeader(err, "retry-after-ms"), 1);
+  if (milliseconds !== null) return milliseconds;
+  const retryAfter = responseHeader(err, "retry-after");
+  const seconds = numericDelay(retryAfter, 1_000);
+  if (seconds !== null) return seconds;
+  if (retryAfter == null) return null;
+  const dateText = String(retryAfter).trim();
+  // HTTP dates begin with a weekday; Date.parse otherwise accepts invalid
+  // delays such as "-9999" as dates thousands of years in the future.
+  if (!/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)/i.test(dateText)) return null;
+  const date = Date.parse(dateText);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : null;
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function createWithDeadline(llm, params, timeoutMs) {
+  const controller = new AbortController();
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`LLM request timed out after ${timeoutMs} ms`);
+      err.code = "STRIDE_LLM_TIMEOUT";
+      // Settle the deadline first so an SDK abort rejection does not hide the
+      // timeout or prevent transient retries.
+      reject(err);
+      controller.abort();
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      llm.chat.completions.create(params, {
+        timeout: timeoutMs,
+        maxRetries: 0,
+        signal: controller.signal,
+      }),
+      expired,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Call `llm.chat.completions.create(params)` with bounded retry on transient
 // failures. Logs each retry as a structured event so retry behaviour is
@@ -64,18 +124,19 @@ export async function callWithRetry(llm, params, opts = {}) {
         err.code = "STRIDE_LLM_DEADLINE";
         throw err;
       }
-      return await llm.chat.completions.create(params, {
-        // The OpenAI SDK defaults to a 10-minute timeout and its own retries.
-        // Keep retry policy here so a hung OpenRouter request releases the
-        // per-chat lock quickly enough for Telegram conversation.
-        timeout: Math.min(timeoutMs, remainingMs),
-        maxRetries: 0,
-      });
+      // The SDK timeout ends when response headers arrive. Bound the entire
+      // completion, including its JSON body, and abort the request on expiry.
+      // The race also releases the chat lock if a transport ignores abort.
+      return await createWithDeadline(llm, params, Math.min(timeoutMs, remainingMs));
     } catch (err) {
       lastErr = err;
       const remainingMs = deadline - Date.now();
       if (attempt >= maxAttempts || !isTransient(err) || remainingMs <= 0) throw err;
-      const delay = Math.min(backoffDelay(attempt, baseDelayMs, jitterRatio), remainingMs);
+      const providerDelay = providerRetryDelay(err);
+      const delay = Math.max(backoffDelay(attempt, baseDelayMs, jitterRatio), providerDelay ?? 0);
+      // A clipped cooldown would knowingly retry too early. Preserve the
+      // upstream error and release the chat when no retry fits the budget.
+      if (delay >= remainingMs) throw err;
       console.log(JSON.stringify({
         ts: new Date().toISOString(),
         event: "llm_retry",
@@ -86,6 +147,7 @@ export async function callWithRetry(llm, params, opts = {}) {
         timeout_ms: timeoutMs,
         remaining_ms: remainingMs,
         delay_ms: delay,
+        retry_after_ms: providerDelay,
       }));
       await sleep(delay);
     }

@@ -10,7 +10,8 @@
 // the same Worker isolate (avoids re-running registerHandlers for every turn).
 // (Plan 014)
 
-import { Bot, webhookCallback } from "grammy";
+import { webhookCallback } from "grammy";
+import { createTelegramBot } from "./telegramBot.js";
 import OpenAI from "openai";
 import { setStorage } from "./storage.js";
 import { makeKvStorage } from "./kvStorage.js";
@@ -66,18 +67,82 @@ function getBot(env) {
     },
   });
   // botInfo speeds up cold starts (skips a getMe call on first webhook).
-  _bot = new Bot(env.TELEGRAM_BOT_TOKEN, {
+  _bot = createTelegramBot(env.TELEGRAM_BOT_TOKEN, {
     botInfo: env.BOT_INFO ? JSON.parse(env.BOT_INFO) : undefined,
   });
   registerHandlers(_bot, _llm, _model, _allowList, _scoutModel, _safetyModel, _coachToolcalls, _reportNarrative, _memoryRetrieval);
   return _bot;
 }
 
-// Idempotency window for Telegram webhook retries. Telegram retries on any
-// non-2xx response; without this guard, a transient 500 mid-handler causes the
-// same update to be processed twice (e.g. duplicate Week Card broadcasts).
-// 5 min is far longer than Telegram's retry window and well below KV's max TTL.
+// Remember recent Telegram retries across Worker invocations. KV get/put is
+// not atomic across isolates; the local map below also coalesces concurrent
+// deliveries within this isolate before either can read an absent KV claim.
 const UPDATE_TTL_SECONDS = 300;
+const inFlightUpdates = new Map();
+
+// Keep error recovery in the same promise as the update so waitUntil also
+// protects the fallback delivery if Telegram disconnects. Await actual work:
+// grammY's default 10s timer rejects without cancelling the handler, and can
+// report a failure while our bounded safety/coaching calls are still running.
+async function handleWebhook(request, env, updateBody, updateId) {
+  try {
+    const bot = getBot(env);
+    return await webhookCallback(bot, "cloudflare-mod", {
+      timeoutMilliseconds: Infinity,
+    })(request);
+  } catch (err) {
+    console.error(JSON.stringify({
+      event: "webhook_handler_error",
+      update_id: updateId,
+      message: err?.message,
+      stack: err?.stack,
+    }));
+    const chatId =
+      updateBody?.message?.chat?.id ??
+      updateBody?.callback_query?.message?.chat?.id ??
+      null;
+    if (chatId) {
+      try {
+        await getBot(env).api.sendMessage(
+          chatId,
+          "Hmm, my line went quiet for a sec 🌿 Mind trying that again in a moment?",
+        );
+      } catch (sendErr) {
+        console.error(JSON.stringify({
+          event: "webhook_error_fallback_failed",
+          update_id: updateId,
+          chat_id: chatId,
+          message: sendErr?.message,
+        }));
+      }
+    }
+    return new Response("ok", { status: 200 });
+  }
+}
+
+async function claimAndHandleWebhook(request, env, updateBody, updateId) {
+  if (updateId !== null) {
+    try {
+      const key = `update:${updateId}`;
+      const seen = await env.STRIDE_KV.get(key);
+      if (seen) {
+        console.log(JSON.stringify({ event: "webhook_duplicate_skipped", update_id: updateId }));
+        return new Response("ok", { status: 200 });
+      }
+      await env.STRIDE_KV.put(key, "1", { expirationTtl: UPDATE_TTL_SECONDS });
+    } catch (err) {
+      // No handler side effects have started. Leave Telegram free to retry
+      // after storage recovers instead of acknowledging an unprocessed turn.
+      console.error(JSON.stringify({
+        event: "webhook_claim_error",
+        update_id: updateId,
+        message: err?.message,
+      }));
+      return new Response("retry", { status: 503 });
+    }
+  }
+  return await handleWebhook(request, env, updateBody, updateId);
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -94,50 +159,27 @@ export default {
       // Malformed body — let webhookCallback handle/log it.
     }
 
-    if (updateId !== null) {
-      const key = `update:${updateId}`;
-      const seen = await env.STRIDE_KV.get(key);
-      if (seen) {
-        console.log(JSON.stringify({ event: "webhook_duplicate_skipped", update_id: updateId }));
-        return new Response("ok", { status: 200 });
-      }
-      await env.STRIDE_KV.put(key, "1", { expirationTtl: UPDATE_TTL_SECONDS });
+    let handled = updateId !== null ? inFlightUpdates.get(updateId) : null;
+    if (!handled) {
+      // Publish the promise synchronously before starting claim I/O. A duplicate
+      // joins its result, including a retryable failure, rather than sending an
+      // early 200 while the original request might still fail to claim its turn.
+      handled = Promise.resolve()
+        .then(() => claimAndHandleWebhook(request, env, updateBody, updateId))
+        .finally(() => {
+          if (updateId !== null && inFlightUpdates.get(updateId) === handled) {
+            inFlightUpdates.delete(updateId);
+          }
+        });
+      if (updateId !== null) inFlightUpdates.set(updateId, handled);
     }
 
-    // Always return 200 to Telegram, even if the handler throws. Otherwise
-    // Telegram retries the same update and we double-process replies that
-    // already went out before the failure.
-    try {
-      const bot = getBot(env);
-      return await webhookCallback(bot, "cloudflare-mod")(request);
-    } catch (err) {
-      console.error(JSON.stringify({
-        event: "webhook_handler_error",
-        update_id: updateId,
-        message: err?.message,
-        stack: err?.stack,
-      }));
-      const chatId =
-        updateBody?.message?.chat?.id ??
-        updateBody?.callback_query?.message?.chat?.id ??
-        null;
-      if (chatId) {
-        try {
-          await getBot(env).api.sendMessage(
-            chatId,
-            "Hmm, my line went quiet for a sec 🌿 Mind trying that again in a moment?",
-          );
-        } catch (sendErr) {
-          console.error(JSON.stringify({
-            event: "webhook_error_fallback_failed",
-            update_id: updateId,
-            chat_id: chatId,
-            message: sendErr?.message,
-          }));
-        }
-      }
-      return new Response("ok", { status: 200 });
-    }
+    // Await completion (including the 200-on-error recovery) and give in-flight
+    // work disconnect grace. Returning 200 immediately would put the entire
+    // multi-call pipeline inside Workers' 30s post-response waitUntil limit.
+    ctx.waitUntil(handled);
+    // Coalesced requests share the work, but must each own a consumable body.
+    return (await handled).clone();
   },
 
   async scheduled(event, env, ctx) {

@@ -282,6 +282,9 @@ A "Current context" header (today's day + time-of-day) is prepended at request t
 
 - **Runtime:** Node.js 20+, ES modules.
 - **Bot framework:** grammy. Local development uses long-polling; production uses a Cloudflare Worker webhook, KV storage, and cron (§6).
+- **Request lifetime:** the webhook awaits actual handler completion, with no separate 10-second framework timeout that can report failure while coaching is still running. The complete handled promise is registered with `ctx.waitUntil` for disconnect grace. LLM attempt deadlines cover the complete response body as well as connection setup; existing retry budgets remain bounded (DT39).
+- **Telegram transport:** all Bot API requests, including typing and response-body parsing, have a 15-second timeout. Local long-polling asks Telegram to wait at most 10 seconds, leaving transport headroom. A stuck Telegram call must release the chat rather than inherit the SDK's 500-second default (DT40).
+- **Failure recovery:** simultaneous copies of the same webhook update share work within an isolate. A failed deduplication claim returns retryable HTTP 503 before conversation side effects. LLM retries respect provider `Retry-After` cooldowns and stop if the cooldown cannot fit the remaining deadline. Malformed or unusable model output uses the bounded empty-response recovery before any side effects. Optional button acknowledgement failures cannot discard the user's selected answer, and plain-text resend is reserved for explicit Markdown parse errors (DT40).
 - **LLM:** OpenRouter (OpenAI-compatible API) via the `openai` SDK with a custom `baseURL`. Default model `nvidia/nemotron-3-nano-30b-a3b:free`, overridable via `OPENROUTER_MODEL` in `.env`.
 - **Persistence:** per-chat markdown files under `sessions/<chatId>/`. No database before ~50 active users.
 - **Secrets:** `.env`, never committed. `OPENROUTER_API_KEY` and `TELEGRAM_BOT_TOKEN` are server-side.
@@ -471,9 +474,9 @@ Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are
 | Ablation arm assignment (hash-based, immutable from signup), Arm B/C suppression | `chatStore.assignArm`, `app.js`, `scheduler.js` |
 | Behavioral Progress Report PDF | `report.js` (`pdf-lib` from ledger data) |
 | Allowlist (`ALLOWED_USER_IDS`), `pending_action` slash-command bypass | `app.js` |
-| OpenRouter retry/backoff helper (transient 5xx + network errors, ≤2 retries with jitter, bounded per-call deadlines, SDK retries disabled) | `llmRetry.js` (Plan 029 + DT35) |
+| OpenRouter retry/backoff helper (transient 5xx + network errors, ≤2 retries with jitter, deadlines through response-body parsing, SDK retries disabled) | `llmRetry.js` (Plan 029 + DT35 + DT39) |
 | Per-chat snag throttle (30-second suppression of duplicate "line went quiet" replies) | `chatStore.shouldSuppressSnag` / `markSnagSent` (Plan 029) |
-| Webhook update_id dedup (5-min KV TTL) + fast-200 on handler error | `worker.js` (Plan 028) |
+| Webhook update_id dedup (5-min KV TTL + same-isolate coalescing), retryable claim failures, awaited handler with disconnect grace, and 200 on actual handler error | `worker.js` (Plan 028 + DT39/DT40) |
 | Safety classification sample capture (redacted, per-chat JSONL for clinician review) | `chatStore.appendSafetySample` (Plan 030) |
 
 **Design rule:** if a surface is safety-critical (crisis routing, helplines), legally sensitive (medical disclaimers), or has zero room for variance (calendar files, scheduled timing), it is rules-based. If it needs warmth, contextual reasoning, or per-user adaptation (TTM stage, capacity calibration, personalized benefit), it is LLM-driven. The pivot flow is a hybrid: the *substitute* is computed by rule (`computePivot`), but the *offer language* and *rationale chip* are LLM-generated using that computed substitute as context.
