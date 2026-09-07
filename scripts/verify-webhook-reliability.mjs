@@ -243,7 +243,35 @@ async function check(name, run) {
 }
 
 try {
-  const { default: worker } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`);
+  const workerUrl = `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`;
+  const { default: worker } = await import(workerUrl);
+
+  await check("invalid coaching settings cannot cache a bot without handlers across requests", async () => {
+    // A fresh module instance models one cold Worker isolate. Keep all three
+    // requests in that same instance so failed initialization cannot hide.
+    const { default: configWorker } = await import(`${workerUrl}#invalid-coaching-config`);
+    const chatId = 955360030;
+    fixture(chatId);
+    const invalidEnv = { ...env, COACH_REASONING: "typo" };
+    for (const attempt of [1, 2]) {
+      const ctx = context();
+      const response = await configWorker.fetch(request(30 + attempt, chatId), invalidEnv, ctx);
+      await Promise.all(ctx.entries.map(({ promise }) => promise));
+      assert.equal(response.status, 200, "existing webhook error recovery semantics remain intact");
+      assert.equal(errors.filter((line) => line.includes('"event":"webhook_handler_error"')).length, attempt,
+        "each invalid request must fail validation instead of silently using an empty cached bot");
+      assert.equal(llmCalls.length, 0);
+      assert.ok(ctx.entries.every((entry) => entry.settled && !entry.error));
+    }
+    sends.length = errors.length = 0;
+    const recoveredCtx = context();
+    const recovered = await configWorker.fetch(request(33, chatId), env, recoveredCtx);
+    await Promise.all(recoveredCtx.entries.map(({ promise }) => promise));
+    assert.equal(recovered.status, 200);
+    assert.deepEqual(messages(), [replyText], "valid settings register handlers after the earlier failures");
+    assert.equal(llmCalls.filter(({ model }) => model === "mock-coach").length, 1);
+    assert.equal(errors.length, 0);
+  });
 
   for (const withChoices of [false, true]) {
     await check(`busy reply survives per-key KV throttling ${withChoices ? "with" : "without"} previous choices`, async () => {

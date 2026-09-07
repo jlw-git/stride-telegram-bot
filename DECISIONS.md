@@ -1067,3 +1067,43 @@ retries, abort handling and total deadlines intact. Add regression cases using
 the reported conversation and the services' timing behavior.
 
 **Reference:** [Cloudflare KV per-key write limits](https://developers.cloudflare.com/kv/api/write-key-value-pairs/#limits-to-kv-writes-to-the-same-key).
+
+---
+
+### DT42: Measure and reduce reply latency (Plan 060)
+
+**Context:** A saved June 29 coaching comparison measured 14 DeepSeek V4 Flash
+replies averaging 8.988 seconds, before safety or Telegram delivery; 90.5% of
+generated tokens were reasoning. Code inspection also found sequential safety
+calls, developer instructions in the runtime prompt, serial archive reads,
+and optional work holding the chat lock. These explain plausible delays but
+are not current production stage measurements.
+
+**Decision:** Add content-free request/stage and LLM usage timings. Expose
+coaching-only reasoning and provider-sort controls, evaluate reasoning off and
+latency-preferred routing with synthetic fixtures, and record the evidence
+before selecting defaults. Do not change the safety model or its reasoning
+budgets as a side effect. Reduce avoidable prompt and archive I/O, and release
+the chat lock during optional model/network work with state checks before
+delayed persistence or delivery. Keep the recent conversation window and
+coaching/safety rules, full archive access for maintenance, and DT41's storage
+and retry behavior. Benchmark failure or inadequate quality blocks promoting
+a configuration, not shipping instrumentation and independent optimizations.
+
+**Verification:** Plan 060 records offline regressions, paired live synthetic
+probes, prompt-size comparisons and a Worker dry-run build. No real user
+conversations are sent to the benchmark or Telegram. Deployment is a separate
+step from local implementation and verification.
+
+**References:** [OpenRouter reasoning controls](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
+and [provider sorting](https://openrouter.ai/docs/guides/routing/provider-selection).
+
+**Evaluation outcome:** Twenty synthetic requests compared four configurations.
+Reasoning-off with latency routing invented a missing time and exposed internal
+planning text, so reasoning stays low. Low reasoning with latency routing
+completed five of five requests (mean 7.70s); low/default completed four of five
+(successful mean 10.31s, plus a 25s timeout). The later routing follow-up used
+identical frozen prompts but different provider/cache/load conditions, so this
+is a candidate selection, not a production speed guarantee. `wrangler.toml`
+opts into low/latency; generic defaults stay low/default for other models.
+Safety settings are unchanged. Roll back with `COACH_PROVIDER_SORT=default`.

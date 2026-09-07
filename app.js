@@ -49,7 +49,9 @@ import { buildReport } from "./report.js";
 import { maybeReportNarrative } from "./reportNarrative.js";
 import { findEvents } from "./eventScout.js";
 import { callWithRetry } from "./llmRetry.js";
-import { withChatLock } from "./chatLock.js";
+import { invalidateOptionalWork, scheduleEventSuggestion, withOptionalChatWork } from "./optionalWork.js";
+import { coachingRequestOptions } from "./coachConfig.js";
+import { recordTiming, replyFeedback, timeStage, traceId, withReplyTiming } from "./replyTiming.js";
 
 // Structured event logger — matches scheduler.js pattern for Cloudflare Logs.
 function log(event, data = {}) {
@@ -71,11 +73,20 @@ function parseCoachCompletion(completion) {
 
 function startChatActionLoop(ctx, action = "typing", intervalMs = 4_000) {
   let stopped = false;
+  let inFlight = false;
   const send = () => {
-    if (stopped) return;
-    Promise.resolve(ctx.replyWithChatAction(action)).catch((err) => {
-      log("chat_action_error", { action, message: err?.message ?? String(err) });
-    });
+    if (stopped || inFlight) return;
+    inFlight = true;
+    // Invoke before model work, but a cosmetic Telegram request must never
+    // gate the response. Catch synchronous mocks/transports as well as rejects.
+    try {
+      Promise.resolve(ctx.replyWithChatAction(action)).catch(() => {
+        log("chat_action_error", { action });
+      }).finally(() => { inFlight = false; });
+    } catch {
+      inFlight = false;
+      log("chat_action_error", { action });
+    }
   };
   send();
   const timer = setInterval(send, intervalMs);
@@ -650,14 +661,33 @@ async function maybeHandleCapacityDeterministically(ctx, chatId, userText, profi
 // Core message-processing pipeline. Called by both bot.on("message:text")
 // (typed input) and the pick:* callback handler (button taps). (Plan 013)
 export async function processUserText(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode, features = {}) {
-  return withChatLock(chatId, () =>
+  return withReplyTiming(ctx, () => withTimedChatLock(ctx, chatId, () =>
     processUserTextInner(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode, features),
-  );
+  ));
 }
 
 async function processUserTextInner(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode, features = {}) {
-  await ensureChat(chatId);
-  await rolloverIfNewDay(chatId);
+  const stopTyping = startChatActionLoop(ctx);
+  try {
+    return await processUserTextCore(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode, features);
+  } finally {
+    stopTyping();
+  }
+}
+
+async function withTimedChatLock(ctx, chatId, work) {
+  const queued = Date.now();
+  return withOptionalChatWork(ctx, chatId, () => {
+    recordTiming(ctx, "queue_wait", Math.max(0, Date.now() - queued));
+    return timeStage(ctx, "chat_locked", work);
+  });
+}
+
+async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode, features = {}) {
+  await timeStage(ctx, "storage_prepare", async () => {
+    await ensureChat(chatId);
+    await rolloverIfNewDay(chatId);
+  });
   // Acute routing precedes profile writes, pending flows and every model call.
   // Keep the verified filter patterns and response copy unchanged (DT38).
   const crisis = crisisTriggers(userText);
@@ -736,8 +766,7 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
       // Step 1: fast regex path. Step 2: LLM classifier if ambiguous (Plan 025).
       let completed = detectCompletion(userText);
       if (completed === null) {
-        await ctx.replyWithChatAction("typing").catch(() => {});
-        completed = await classifyCheckin(userText, llm, safetyModel || model);
+        completed = await timeStage(ctx, "checkin_classify", () => classifyCheckin(userText, llm, safetyModel || model, { traceId: traceId(ctx) }));
       }
       if (completed !== null) {
         const freshState = await readState(chatId);
@@ -898,15 +927,13 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
     // Fall through to LLM for a natural conversational reply.
   }
 
-  await ctx.replyWithChatAction("typing").catch(() => {});
-
   // Layer 2: LLM safety classifier — catches signals Layer 1 misses. (Plan 023)
   // ⚠️  Taxonomy requires clinician review before external pilot (PRD §5.7).
   // Uses SAFETY_MODEL when configured (Plan 030), otherwise falls back to the
   // coaching model. Non-L0 verdicts are written to safety_samples.jsonl for
   // clinician review.
   const safetyModelInUse = safetyModel || model;
-  const { category, level } = await classify(userText, llm, safetyModelInUse);
+  const { category, level } = await timeStage(ctx, "safety_classify", () => classify(userText, llm, safetyModelInUse, { traceId: traceId(ctx) }));
   if (level !== "L0") {
     // Fail-closed: every non-L0 verdict produces a user reply, logging, sample
     // capture, and pending-state clearing. If SAFETY_COPY is missing an entry
@@ -963,11 +990,12 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
     const recent = await readRecentUserTurns(chatId, L3_WINDOW);
     if (recent.length >= L3_MIN_TURNS) {
       await resetL3Counter(chatId);
-      const { category: l3Cat, level: l3Level } = await classifyTrajectory(
+      const { category: l3Cat, level: l3Level } = await timeStage(ctx, "trajectory_classify", () => classifyTrajectory(
         recent,
         llm,
         safetyModelInUse,
-      );
+        { traceId: traceId(ctx) },
+      ));
       if (l3Level !== "L0") {
         // Fail-closed: same shape as the Layer-2 block above.
         const l3Mapped = safetyResponse(l3Cat);
@@ -1021,15 +1049,14 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
 
   let assistantText = "";
   let coachResponse = null;
-  const stopTyping = startChatActionLoop(ctx);
   try {
-    const system = await buildSystemPrompt(chatId, { toolMode, userText, retrieval: features.retrieval });
+    const system = await timeStage(ctx, "prompt_prepare", () => buildSystemPrompt(chatId, { toolMode, userText, retrieval: features.retrieval }));
     const params = {
       model,
       // 4096 leaves headroom for reasoning models that consume tokens "thinking"
       // before emitting visible content. (Plan 006/007)
       max_tokens: 4096,
-      reasoning: { effort: "low" },
+      ...coachingRequestOptions(features.coaching),
       messages: [
         { role: "system", content: system },
         { role: "user", content: userText },
@@ -1042,7 +1069,7 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
       params.tools = COACH_TOOLS;
       params.tool_choice = "auto";
     }
-    const completion = await callWithRetry(llm, params, { label: "coaching" });
+    const completion = await timeStage(ctx, "coaching", () => callWithRetry(llm, params, { label: "coaching", traceId: traceId(ctx) }), { prompt_chars: system.length });
     coachResponse = parseCoachCompletion(completion);
 
     // A tool-only card is valid, but unknown tools, malformed arguments and
@@ -1053,7 +1080,7 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
         finish_reason: completion?.choices?.[0]?.finish_reason,
         usage: completion?.usage,
       });
-      const retry = await callWithRetry(llm, params, { label: "coaching_empty_retry" });
+      const retry = await timeStage(ctx, "coaching_empty_retry", () => callWithRetry(llm, params, { label: "coaching_empty_retry", traceId: traceId(ctx) }));
       coachResponse = parseCoachCompletion(retry);
       if (!coachResponse.usable) {
         console.warn("Retry also unusable:", {
@@ -1071,8 +1098,6 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
       await ctx.reply("Hmm, my line went quiet for a sec 🌿 Mind trying that again in a moment?");
     }
     return;
-  } finally {
-    stopTyping();
   }
 
   if (!coachResponse.usable) {
@@ -1227,18 +1252,14 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
 
     // HPB/OnePA event suggestion (Plan 026) — fires after Week Card delivery.
     // Uses a web-search-capable scout model; silently skipped if unavailable.
-    const eventSuggestion = await findEvents(card.activity, card.location, llm, scoutModel, {
-      time: card.time,
-      ttmStage: profile.ttmStage, // Plan 044 — TTM-aware ranking
-      verifyUrls: true,           // Plan 044 — drop dead links
-    });
-    if (eventSuggestion) {
-      await ctx.reply(
-        `There's also a group option nearby if you'd like company 🌿\n\n${eventSuggestion}`,
-        { parse_mode: "Markdown" },
-      );
-      log("event_suggestion_sent", { chatId, activity: card.activity, location: card.location });
-    }
+    scheduleEventSuggestion(ctx, chatId, await readState(chatId),
+      () => timeStage(ctx, "event_discovery", () => findEvents(card.activity, card.location, llm, scoutModel, {
+        time: card.time,
+        ttmStage: profile.ttmStage,
+        verifyUrls: true,
+      })),
+      () => log("event_suggestion_sent", { chatId, activity: card.activity, location: card.location }),
+    );
 
     // Fit choices live on the plan document. An optional scout response must
     // not bury the core interaction beneath another confidence questionnaire.
@@ -1317,11 +1338,15 @@ async function handlePivotAccepted(ctx, chatId, arm, state) {
 // Wire all command, callback, and message handlers onto a freshly-created Bot.
 // llm + model are passed in so both local and Workers entrypoints can pick
 // their own (different env-var sources, different secret stores).
-export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyModel, toolMode, reportNarrativeOn, retrievalOn) {
+export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyModel, toolMode, reportNarrativeOn, retrievalOn, coaching = {}) {
   // Per-request feature flags bundled once and threaded into processUserText.
-  const features = { reportNarrative: !!reportNarrativeOn, retrieval: !!retrievalOn };
-  const stateCommand = (name, handler) => bot.command(name, ctx => withChatLock(ctx.chat.id, () => handler(ctx)));
-  const stateCallback = (name, handler) => bot.callbackQuery(name, ctx => withChatLock(ctx.chat.id, () => handler(ctx)));
+  const features = { reportNarrative: !!reportNarrativeOn, retrieval: !!retrievalOn, coaching };
+  const stateCommand = (name, handler) => bot.command(name, ctx => withTimedChatLock(ctx, ctx.chat.id, () => handler(ctx)));
+  const stateCallback = (name, handler) => bot.callbackQuery(name, ctx => withTimedChatLock(ctx, ctx.chat.id, () => handler(ctx)));
+  bot.use((ctx, next) => {
+    if (ctx.chat) invalidateOptionalWork(ctx.chat.id);
+    return withReplyTiming(ctx, next);
+  });
   bot.use(async (ctx, next) => {
     if (!allowList) return next();
     const id = String(ctx.from?.id ?? "");
@@ -1343,18 +1368,18 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     return next();
   });
 
-  bot.command("start", async (ctx) => {
+  stateCommand("start", async (ctx) => {
     await ensureChat(ctx.chat.id);
     const state = await readState(ctx.chat.id);
     await ctx.reply(START_MESSAGE, { reply_markup: START_MENU(Boolean(state.current_goal)) });
   });
 
-  bot.command("plan", async (ctx) => {
+  stateCommand("plan", async (ctx) => {
     await ensureChat(ctx.chat.id);
     await showCurrentPlan(ctx, ctx.chat.id);
   });
 
-  bot.callbackQuery("plan_view", async (ctx) => {
+  stateCallback("plan_view", async (ctx) => {
     await ctx.answerCallbackQuery();
     await ensureChat(ctx.chat.id);
     await showCurrentPlan(ctx, ctx.chat.id);
@@ -1363,7 +1388,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
   bot.callbackQuery("plan_start", async (ctx) => {
     await ctx.answerCallbackQuery();
     const chatId = ctx.chat.id;
-    await withChatLock(chatId, async () => {
+    await withTimedChatLock(ctx, chatId, async () => {
       await ensureChat(chatId);
       const state = await readState(chatId);
       if (state.coaching_paused) {
@@ -1398,7 +1423,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
   bot.callbackQuery(/^plan:([^:]+):(time|easier|done|calendar)$/, async (ctx) => {
     const [, token, action] = ctx.match;
     const chatId = ctx.chat.id;
-    await withChatLock(chatId, async () => {
+    await withTimedChatLock(ctx, chatId, async () => {
       const state = await readState(chatId);
       const goal = state.current_goal;
       if (!goal || goalToken(goal) !== token || goal.completed) {
@@ -1573,7 +1598,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
   bot.callbackQuery(/^pivot:([^:]+):(accept|decline)$/, async (ctx) => {
     const [, token, action] = ctx.match;
     const chatId = ctx.chat.id;
-    await withChatLock(chatId, async () => {
+    await withTimedChatLock(ctx, chatId, async () => {
       const state = await readState(chatId);
       if (!state.current_goal || state.current_goal.completed || goalToken(state.current_goal) !== token || state.pending_pivot?.goal_token !== token || state.pending_action !== "await_pivot_accept") {
         await ctx.answerCallbackQuery({ text: "This option has changed. Open /plan for the latest.", show_alert: false });
@@ -1603,7 +1628,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
   bot.callbackQuery(/^conf:([^:]+):(low|mid|high)$/, async (ctx) => {
     const [, token, band] = ctx.match;
     const chatId = ctx.chat.id;
-    await withChatLock(chatId, async () => {
+    await withTimedChatLock(ctx, chatId, async () => {
       const state = await readState(chatId);
       if (!state.current_goal || goalToken(state.current_goal) !== token || state.current_goal.completed || state.pending_action !== "await_confidence") {
         await ctx.answerCallbackQuery({ text: "This choice has changed. Open /plan for the latest.", show_alert: false });
@@ -1643,7 +1668,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     await ctx.answerCallbackQuery().catch((err) => {
       log("quick_reply_feedback_failed", { chatId, method: "answerCallbackQuery", message: err?.message ?? String(err) });
     });
-    await ctx.reply(`✓ ${choice}`).catch((err) => {
+    await replyFeedback(ctx, `✓ ${choice}`).catch((err) => {
       log("quick_reply_feedback_failed", { chatId, method: "sendMessage", message: err?.message ?? String(err) });
     });
     await processUserTextInner(ctx, chatId, choice, llm, model, scoutModel, safetyModel, toolMode, features);

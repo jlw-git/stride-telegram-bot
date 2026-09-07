@@ -111,6 +111,7 @@ async function createWithDeadline(llm, params, timeoutMs) {
 // failures. Logs each retry as a structured event so retry behaviour is
 // observable in Cloudflare Logs.
 export async function callWithRetry(llm, params, opts = {}) {
+  const started = Date.now();
   const label = opts.label || "llm_call";
   const maxAttempts = opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -120,6 +121,13 @@ export async function callWithRetry(llm, params, opts = {}) {
   const deadline = Date.now() + maxElapsedMs;
   let lastErr = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const attemptStarted = Date.now();
+    const logAttempt = (outcome, extra = {}) => console.log(JSON.stringify({
+      ts: new Date().toISOString(), event: "llm_attempt", label,
+      trace_id: opts.traceId ?? null, model: params.model, attempt, outcome,
+      duration_ms: Math.max(0, Date.now() - attemptStarted),
+      elapsed_ms: Math.max(0, Date.now() - started), ...extra,
+    }));
     try {
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) {
@@ -130,8 +138,18 @@ export async function callWithRetry(llm, params, opts = {}) {
       // The SDK timeout ends when response headers arrive. Bound the entire
       // completion, including its JSON body, and abort the request on expiry.
       // The race also releases the chat lock if a transport ignores abort.
-      return await createWithDeadline(llm, params, Math.min(timeoutMs, remainingMs));
+      const completion = await createWithDeadline(llm, params, Math.min(timeoutMs, remainingMs));
+      logAttempt("ok", {
+        provider: completion?.provider ?? null,
+        finish_reason: completion?.choices?.[0]?.finish_reason ?? null,
+        prompt_tokens: completion?.usage?.prompt_tokens ?? null,
+        completion_tokens: completion?.usage?.completion_tokens ?? null,
+        reasoning_tokens: completion?.usage?.completion_tokens_details?.reasoning_tokens ?? null,
+        cached_tokens: completion?.usage?.prompt_tokens_details?.cached_tokens ?? null,
+      });
+      return completion;
     } catch (err) {
+      logAttempt("error", { status: err.status ?? err.response?.status ?? null });
       lastErr = err;
       const remainingMs = deadline - Date.now();
       if (attempt >= maxAttempts || !isTransient(err) || remainingMs <= 0) throw err;

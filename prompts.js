@@ -1,5 +1,5 @@
 // Assemble the system prompt by reading and concatenating the four sources:
-//   AGENTS.md (workspace rules) + SOUL.md (personality)
+//   AGENTS.md (runtime rules only) + SOUL.md (personality)
 //   per-chat USER.md           + per-chat MEMORY.md
 // Plus dynamic blocks: TTM coaching guidance (Plan 018) and activity history
 // summary (Plan 016). Injected between SOUL.md and USER.md / between USER.md
@@ -11,17 +11,43 @@
 //   (b) read from disk at request time — used in local dev so edits to the
 //       .md files are picked up without a rebuild.
 
-import { readUser, readMemoryForPrompt, readUserProfile, isNewUser, getLedgerSummary, readArchives, readState } from "./chatStore.js";
-import { retrieveRelevant, formatRetrievalBlock } from "./memoryRetrieval.js";
+import { readUser, readMemoryForPrompt, parseUserProfile, profileNeedsOnboarding, getLedgerSummary, readArchives, readState } from "./chatStore.js";
+import { tokenize, retrieveRelevant, formatRetrievalBlock } from "./memoryRetrieval.js";
 import { sgtDateParts, sgtDateStamp } from "./singaporeTime.js";
 
 const SEPARATOR = "\n\n---\n\n";
+const PROMPT_ARCHIVE_MAX_DAYS = 30;
+const RETRIEVAL_MIN_SCORE = 2;
+
+// The shared file also addresses IDE assistants. Remove only known developer
+// sections; unknown future sections stay present so a new runtime/safety rule
+// cannot silently disappear from the model's instructions.
+const DEVELOPER_SECTIONS = new Set(["Tech Stack", "Source of Truth", "File Layout", "Commands", "Don't"]);
+
+export function runtimeAgentInstructions(text) {
+  let keep = true;
+  let fence = null;
+  const kept = [];
+  for (const line of text.match(/[^\n]*(?:\n|$)/g) || []) {
+    // Headings inside examples are data; never split/drop part of a code block.
+    const delimiter = line.match(/^ {0,3}(`{3,}|~{3,})([^\n]*)/);
+    if (!fence) {
+      const heading = line.match(/^## ([^\n]+)/);
+      if (heading) keep = !DEVELOPER_SECTIONS.has(heading[1].trim());
+      if (delimiter) fence = delimiter[1];
+    } else if (delimiter && delimiter[1][0] === fence[0] && delimiter[1].length >= fence.length && !delimiter[2].trim()) {
+      fence = null;
+    }
+    if (keep) kept.push(line);
+  }
+  return kept.join("");
+}
 
 let _bundledAgents = null;
 let _bundledSoul = null;
 
 export function setBundledPrompts({ agents, soul }) {
-  _bundledAgents = agents;
+  _bundledAgents = agents == null ? agents : runtimeAgentInstructions(agents);
   _bundledSoul = soul;
 }
 
@@ -31,7 +57,7 @@ async function loadAgents() {
   const { dirname, join } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
   const here = dirname(fileURLToPath(import.meta.url));
-  return readFile(join(here, "AGENTS.md"), "utf8");
+  return runtimeAgentInstructions(await readFile(join(here, "AGENTS.md"), "utf8"));
 }
 
 async function loadSoul() {
@@ -213,21 +239,32 @@ export function getTimeContext(now = new Date()) {
   return { todayDay: days[weekday], timeOfDay };
 }
 
+async function loadRetrievalBlock(chatId, userText, retrieval) {
+  // A score counts distinct query terms. A shorter query cannot reach the
+  // threshold, so acknowledgements and single-word taps need no archive I/O.
+  if (!retrieval || tokenize(userText).size < RETRIEVAL_MIN_SCORE) return "";
+  try {
+    const archives = await readArchives(chatId, { maxDays: PROMPT_ARCHIVE_MAX_DAYS });
+    const snippets = retrieveRelevant(userText, archives, { minScore: RETRIEVAL_MIN_SCORE });
+    return formatRetrievalBlock(snippets);
+  } catch { return ""; } // Retrieval remains best-effort.
+}
+
 export async function buildSystemPrompt(chatId, { toolMode = false, userText = "", retrieval = false } = {}) {
   // Capture once: storage reads may span midnight, but the header's weekday,
   // time-of-day and date must still describe the same Singapore instant.
   const now = new Date();
   const { todayDay, timeOfDay } = getTimeContext(now);
-  const [agents, soul, user, memory, newUser, profile, ledger, state] = await Promise.all([
+  const [agents, soul, user, memory, ledger, state, retrievalBlock] = await Promise.all([
     loadAgents(),
     loadSoul(),
     readUser(chatId),
     readMemoryForPrompt(chatId),
-    isNewUser(chatId),
-    readUserProfile(chatId),
     getLedgerSummary(chatId, 28),
     readState(chatId),
+    loadRetrievalBlock(chatId, userText, retrieval),
   ]);
+  const profile = parseUserProfile(user);
 
   const header = `# Current context\n\nToday is **${todayDay} ${timeOfDay}** (${sgtDateStamp(now)}, Singapore time, UTC+8).`;
 
@@ -236,7 +273,7 @@ export async function buildSystemPrompt(chatId, { toolMode = false, userText = "
   // "emit marker" instruction that follows. (Plan 036)
   if (toolMode) sections.push(TOOL_MODE_PREAMBLE);
   sections.push(agents);
-  if (newUser) sections.push(ONBOARDING_PREAMBLE);
+  if (profileNeedsOnboarding(profile)) sections.push(ONBOARDING_PREAMBLE);
 
   // TTM coaching block — injected for Arm A, C, and unassigned. Arm B gets
   // static coaching but their stage is still detected and logged. (Plan 018/019)
@@ -263,15 +300,9 @@ export async function buildSystemPrompt(chatId, { toolMode = false, userText = "
     sections.push(formatLedgerSummary(ledger));
   }
 
-  // Memory retrieval (Plan 042) — surface the most relevant past exchange(s) for
-  // this message. Best-effort: any failure just means no extra context.
-  if (retrieval && userText) {
-    try {
-      const snippets = retrieveRelevant(userText, await readArchives(chatId));
-      const block = formatRetrievalBlock(snippets);
-      if (block) sections.push(block);
-    } catch { /* retrieval is best-effort */ }
-  }
+  // Retrieval reads run alongside the other prompt inputs, but context retains
+  // its original placement immediately before today's conversation memory.
+  if (retrievalBlock) sections.push(retrievalBlock);
 
   sections.push(memory || "# MEMORY.md\n\n(no prior conversation in this chat)");
 

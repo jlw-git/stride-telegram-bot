@@ -271,12 +271,17 @@ The system prompt is assembled from four markdown files on every LLM call:
 
 | File | Scope | Role |
 | :--- | :--- | :--- |
-| `AGENTS.md` | shared, project root | Workspace rules. Read by the runtime LLM and IDE assistants. |
+| `AGENTS.md` | shared, project root | Runtime rules injected; developer-only sections excluded. IDE assistants read the full file (DT42). |
 | `SOUL.md` | shared, project root | Stride's personality, conversation flow, and boundaries. |
 | `sessions/<chatId>/USER.md` | per chat | Profile + freeform notes. |
 | `sessions/<chatId>/MEMORY.md` | per chat | Current-day conversation log (last 20 exchanges sent to model). |
 
 A "Current context" header (today's day + time-of-day) is prepended at request time.
+
+Interactive memory retrieval considers the latest 30 daily archive files, with
+at most four archive reads in flight. Queries with fewer than two significant
+terms skip archive reads because they cannot match the retrieval threshold.
+Archive maintenance retains access to the complete history (DT42).
 
 ### 5.3 Implementation Constraints
 
@@ -286,6 +291,7 @@ A "Current context" header (today's day + time-of-day) is prepended at request t
 - **Telegram transport:** all Bot API requests, including typing and response-body parsing, have a 15-second timeout. Local long-polling asks Telegram to wait at most 10 seconds, leaving transport headroom. A stuck Telegram call must release the chat rather than inherit the SDK's 500-second default (DT40).
 - **Failure recovery:** simultaneous copies of the same webhook update share work within an isolate. A failed deduplication claim returns retryable HTTP 503 before conversation side effects. LLM retries respect provider `Retry-After` cooldowns and stop if the cooldown cannot fit the remaining deadline. Malformed or unusable model output uses the bounded empty-response recovery before any side effects. Optional button acknowledgement failures cannot discard the user's selected answer, and plain-text resend is reserved for explicit Markdown parse errors (DT40).
 - **Storage and provider timing:** chat persistence retries Cloudflare KV write throttling after at least one second, with at most three attempts for the same value. Other storage errors remain explicit. Default LLM requests may use the full existing 25-second budget; a healthy response arriving between 15 and 25 seconds must not be cancelled and restarted. Safety classifiers retain their shorter explicit limits (DT41).
+- **Reply speed (DT42):** record content-free timings for queued turns, safety, prompt preparation, coaching, and first successful delivery. Coaching reasoning and provider sorting are configurable independently of safety calls; adopt faster defaults only after synthetic response-quality checks. Exclude developer-only workspace instructions from runtime prompts and bound interactive archive retrieval. Optional event discovery and memory maintenance must not hold the chat lock during model/network work; revalidate current state before applying delayed results. Preserve safety routing, confirmed-plan semantics, and existing persistence/retry guarantees.
 - **LLM:** OpenRouter (OpenAI-compatible API) via the `openai` SDK with a custom `baseURL`. Default model `nvidia/nemotron-3-nano-30b-a3b:free`, overridable via `OPENROUTER_MODEL` in `.env`.
 - **Persistence:** per-chat markdown files under `sessions/<chatId>/`. No database before ~50 active users.
 - **Secrets:** `.env`, never committed. `OPENROUTER_API_KEY` and `TELEGRAM_BOT_TOKEN` are server-side.
