@@ -6,6 +6,12 @@ Telegram-native version of [Stride](../stride-prototype), the AI health coach fo
 
 Run the offline verification suites with `npm test` (also run in CI on every push and PR). Model and Telegram calls are mocked in the plan-interaction checks.
 
+Reliability checks also exercise the real Worker entrypoint and SDKs with
+synthetic transport/storage faults: slow responses, stalled bodies, concurrent
+updates, provider cooldowns and failed button feedback. See
+[Plan 058](plans/058-production-boundary-fault-tests.md) for reproduced bugs,
+fixes and verification limits.
+
 ## Setup
 
 1. **Create a bot** with [@BotFather](https://t.me/BotFather) on Telegram → copy the token.

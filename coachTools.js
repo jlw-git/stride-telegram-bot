@@ -133,7 +133,7 @@ export const COACH_TOOLS = [
 // markers are not parsed here because in tool mode the model expresses side
 // effects as tool calls, not text.
 export function extractFromToolCalls(message) {
-  const toolCalls = message?.tool_calls || [];
+  const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
 
   let card = null;
   let onboard = null;
@@ -151,6 +151,9 @@ export function extractFromToolCalls(message) {
     } catch {
       continue; // malformed args — skip this call, never throw
     }
+    // JSON null, arrays and primitives are valid JSON but are not tool
+    // argument objects. Ignore them without losing valid conversational text.
+    if (!args || typeof args !== "object" || Array.isArray(args)) continue;
 
     switch (name) {
       case "setProfileField": {

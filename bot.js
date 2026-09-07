@@ -2,7 +2,7 @@
 // For Cloudflare Workers production deployment, see worker.js. (Plan 014)
 
 import "dotenv/config";
-import { Bot } from "grammy";
+import { createTelegramBot, POLLING_TIMEOUT_SECONDS } from "./telegramBot.js";
 import OpenAI from "openai";
 import { setStorage } from "./storage.js";
 import { fsStorage } from "./fsStorage.js";
@@ -65,10 +65,10 @@ const llm = new OpenAI({
   },
 });
 
-const bot = new Bot(TELEGRAM_BOT_TOKEN);
+const bot = createTelegramBot(TELEGRAM_BOT_TOKEN);
 registerHandlers(bot, llm, MODEL, allowList, SCOUT_MODEL, SAFETY_MODEL_RESOLVED, COACH_TOOLCALLS_ON, REPORT_NARRATIVE_ON, MEMORY_RETRIEVAL_ON);
 
-bot.start();
+bot.start({ timeout: POLLING_TIMEOUT_SECONDS });
 console.log(
   `Stride bot running on model ${MODEL}` +
     (SAFETY_MODEL_RESOLVED ? ` (safety: ${SAFETY_MODEL_RESOLVED})` : "") +
