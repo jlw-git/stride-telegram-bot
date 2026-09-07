@@ -57,13 +57,48 @@ also set `OPENROUTER_MODEL` to a verified one (e.g. `openai/gpt-oss-20b:free`).
 Verify any model first with `node scripts/verify-toolcalls.mjs`. Off by default —
 the marker path stays in production until you flip it.
 
+## Reply speed and diagnostics (Plan 060)
+
+`COACH_REASONING` and `COACH_PROVIDER_SORT` configure only the main coaching
+request, in `.env` locally or Worker environment variables. Defaults remain
+`low` and `default`; the supplied Worker config explicitly selects `low` and
+`latency` after the Plan 060 comparison. Safety classifiers keep their own
+reasoning and provider settings. `COACH_REASONING=none` requires a model/provider that supports it and
+a passing quality evaluation. Lower latency alone is not sufficient: missing
+schedule details must still be clarified.
+
+`reply_timing` logs correlate stages by `trace_id`: `queue_wait`,
+`storage_prepare`, `safety_classify`, `trajectory_classify` when eligible,
+`prompt_prepare`, `coaching`, `first_reply`, `chat_locked` and `turn_total`.
+`llm_attempt` records duration, retry attempt, provider, finish reason, and token
+usage, including reasoning and cache counts when supplied. These new metrics
+exclude message/profile contents; absent usage is logged as null. `first_reply`
+means successful Telegram delivery, excluding cosmetic choice echoes. It is
+not time to first model token. `turn_total` includes optional follow-ups.
+
+Typing starts before processing and never blocks it. Runtime prompts omit
+developer-only AGENTS sections. Interactive retrieval reads the newest 30
+archives with four reads at a time and skips unmatchable queries. Optional
+event discovery and memory model calls release the conversation lock; results
+are revalidated before use. This unblocks concurrent production webhooks.
+Local grammY long-polling still dispatches updates sequentially, so event
+discovery can delay its next update at the runner level.
+
+Run a synthetic-only live coaching comparison with
+`node scripts/benchmark-coaching-latency.mjs`, or use `--dry-run` to build the
+fixtures without model calls. Reports and frozen prompts go under ignored
+`tmp/coaching-latency/`. Add `--followup <initial-output-directory>` for five
+additional low-reasoning/latency-routing calls against those frozen inputs.
+See [Plan 060](plans/060-reply-latency.md) for results
+and verification limits.
+
 ## Project layout
 
 The system prompt is **assembled from four markdown files on every LLM call**:
 
 | File | Scope | Role |
 |---|---|---|
-| `AGENTS.md` | shared, project root | Workspace rules. Read by both the runtime LLM and IDE assistants (Claude Code, Cursor). |
+| `AGENTS.md` | shared, project root | Runtime rules injected; developer-only sections excluded. IDE assistants read the full file. |
 | `SOUL.md` | shared, project root | Stride's personality, conversation flow, and boundaries. |
 | `sessions/<chatId>/USER.md` | per chat | Profile + freeform notes about the user. |
 | `sessions/<chatId>/MEMORY.md` | per chat | Current-day conversation log. |

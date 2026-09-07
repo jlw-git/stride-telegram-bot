@@ -41,6 +41,21 @@ local long polls request 10 seconds. LLM retries respect provider cooldowns,
 and unusable model output is retried once before accepting effects (DT39/DT40,
 Plans 057/058). Cross-isolate KV claims remain non-atomic.
 
+DT42 adds per-update `reply_timing` and per-attempt `llm_attempt` metrics without
+conversation content. Typing requests do not gate processing. Coaching-only
+`COACH_REASONING`/`COACH_PROVIDER_SORT` tune inference independently of safety;
+the supplied Worker config retains low reasoning and prefers latency. Runtime
+prompt assembly removes developer-only AGENTS sections, reuses one profile
+snapshot and bounds interactive retrieval to the newest 30 archives with four
+concurrent reads. All SOUL rules and the recent conversation window remain.
+
+Event discovery runs after calendar delivery outside the chat lock, then
+rechecks the goal and interaction before sending. Memory maintenance similarly
+holds the lock only for snapshots and validated commits. Both are awaited by
+their original request/tick, preserving Worker lifetime. Local long-polling
+still dispatches updates sequentially; weekly planner/report ordering and the
+limits of isolate-local locking remain. See [Plan 060](plans/060-reply-latency.md).
+
 ## Message-handling pipeline
 
 When a message arrives, `processUserText` → `processUserTextInner` in

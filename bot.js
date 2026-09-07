@@ -8,6 +8,7 @@ import { setStorage } from "./storage.js";
 import { fsStorage } from "./fsStorage.js";
 import { registerHandlers } from "./app.js";
 import { startScheduler } from "./scheduler.js";
+import { coachingConfigFromEnv } from "./coachConfig.js";
 
 const {
   TELEGRAM_BOT_TOKEN,
@@ -66,7 +67,7 @@ const llm = new OpenAI({
 });
 
 const bot = createTelegramBot(TELEGRAM_BOT_TOKEN);
-registerHandlers(bot, llm, MODEL, allowList, SCOUT_MODEL, SAFETY_MODEL_RESOLVED, COACH_TOOLCALLS_ON, REPORT_NARRATIVE_ON, MEMORY_RETRIEVAL_ON);
+registerHandlers(bot, llm, MODEL, allowList, SCOUT_MODEL, SAFETY_MODEL_RESOLVED, COACH_TOOLCALLS_ON, REPORT_NARRATIVE_ON, MEMORY_RETRIEVAL_ON, coachingConfigFromEnv(process.env));
 
 bot.start({ timeout: POLLING_TIMEOUT_SECONDS });
 console.log(

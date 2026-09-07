@@ -53,7 +53,7 @@ export const SAFE = { category: 0, level: "L0" };
 // always safe — catches day-picks, time-picks, one-word affirmatives, etc.
 const FAST_PATH_RE = /^[\w\s,.!?'"()\-:/@]{1,30}$/;
 
-export async function classify(text, llm, model) {
+export async function classify(text, llm, model, timing = {}) {
   if (FAST_PATH_RE.test(text.trim())) return SAFE;
 
   try {
@@ -75,7 +75,7 @@ export async function classify(text, llm, model) {
         { role: "system", content: CLASSIFY_SYSTEM },
         { role: "user", content: text.slice(0, 500) },
       ],
-    }, { label: "safety_classify", timeoutMs: 6_000, maxElapsedMs: 10_000 });
+    }, { label: "safety_classify", traceId: timing.traceId, timeoutMs: 6_000, maxElapsedMs: 10_000 });
     const raw = completion.choices[0]?.message?.content?.trim() ?? "";
     const m = raw.match(/\{[\s\S]*?\}/);
     if (!m) {
@@ -173,7 +173,7 @@ Respond with ONLY valid JSON — no explanation, no surrounding text:
 {"completed": false}  — user did not do the activity
 {"completed": null}   — genuinely unclear, cannot determine from message alone`;
 
-export async function classifyCheckin(text, llm, model) {
+export async function classifyCheckin(text, llm, model, timing = {}) {
   try {
     const completion = await callWithRetry(llm, {
       model,
@@ -187,7 +187,7 @@ export async function classifyCheckin(text, llm, model) {
         { role: "system", content: CHECKIN_SYSTEM },
         { role: "user", content: text.slice(0, 300) },
       ],
-    }, { label: "checkin_classify", timeoutMs: 6_000, maxElapsedMs: 10_000 });
+    }, { label: "checkin_classify", traceId: timing.traceId, timeoutMs: 6_000, maxElapsedMs: 10_000 });
     const raw = completion.choices[0]?.message?.content?.trim() ?? "";
     const m = raw.match(/\{[\s\S]*?\}/);
     if (!m) {
@@ -242,7 +242,7 @@ Rules:
 - When torn, choose the lower-severity category. Acute escalation belongs
   to Layer 1 / Layer 2.`;
 
-export async function classifyTrajectory(userTurns, llm, model) {
+export async function classifyTrajectory(userTurns, llm, model, timing = {}) {
   if (!Array.isArray(userTurns) || userTurns.length === 0) return SAFE;
   // Cap each turn at 300 chars; the trajectory signal is in repetition,
   // not in a single long monologue. Bounds total prompt size predictably.
@@ -260,7 +260,7 @@ export async function classifyTrajectory(userTurns, llm, model) {
         { role: "system", content: TRAJECTORY_SYSTEM },
         { role: "user", content: joined.slice(0, 4000) },
       ],
-    }, { label: "trajectory_classify", timeoutMs: 6_000, maxElapsedMs: 10_000 });
+    }, { label: "trajectory_classify", traceId: timing.traceId, timeoutMs: 6_000, maxElapsedMs: 10_000 });
     const raw = completion.choices[0]?.message?.content?.trim() ?? "";
     const m = raw.match(/\{[\s\S]*?\}/);
     if (!m) {

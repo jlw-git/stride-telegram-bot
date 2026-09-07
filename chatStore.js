@@ -95,18 +95,40 @@ export async function readMemory(chatId) {
 }
 
 // Read this chat's archived daily logs (Plan 042). Returns [{ date, text }]
-// newest-first. Empty when the backend has no list() or no archives.
-export async function readArchives(chatId) {
+// newest-first. Interactive prompts pass maxDays; maintenance keeps full access
+// by default. Sort keys before limiting because backend listings may be unsorted.
+// At most four reads are in flight, including when a maintenance run reads all.
+export async function readArchives(chatId, { maxDays = Infinity } = {}) {
+  if (maxDays !== Infinity && (!Number.isInteger(maxDays) || maxDays < 0)) {
+    throw new RangeError("maxDays must be a non-negative integer or Infinity");
+  }
+  if (maxDays === 0) return [];
   const s = storage();
   if (typeof s.list !== "function") return [];
   const keys = await s.list(`${chatId}/memory/`);
-  const out = [];
-  for (const key of keys) {
-    const text = await s.read(key);
-    if (text) out.push({ date: key.match(/(\d{4}-\d{2}-\d{2})\.md$/)?.[1] || null, text });
-  }
-  out.sort((a, b) => String(b.date).localeCompare(String(a.date)));
-  return out;
+  const selected = keys
+    .map((key) => ({ key, date: key.match(/(\d{4}-\d{2}-\d{2})\.md$/)?.[1] || null }))
+    .sort((a, b) => (b.date || "").localeCompare(a.date || ""))
+    .slice(0, maxDays);
+  const out = new Array(selected.length);
+  let next = 0;
+  let failed = false;
+  let failure;
+  await Promise.all(Array.from({ length: Math.min(4, selected.length) }, async () => {
+    while (!failed && next < selected.length) {
+      const index = next++;
+      const { key, date } = selected[index];
+      try {
+        const text = await s.read(key);
+        if (text) out[index] = { date, text };
+      } catch (error) {
+        if (!failed) failure = error;
+        failed = true;
+      }
+    }
+  }));
+  if (failed) throw failure;
+  return out.filter(Boolean);
 }
 
 const DEFAULT_MAX_EXCHANGES = 20;
@@ -175,7 +197,12 @@ export async function writeUserProfile(chatId, profile) {
 
 // Read the Profile section out of USER.md as a structured object.
 export async function readUserProfile(chatId) {
-  const text = await readUser(chatId);
+  return parseUserProfile(await readUser(chatId));
+}
+
+// Reuse the same USER.md snapshot for profile context and onboarding decisions
+// during prompt assembly, without another storage read.
+export function parseUserProfile(text) {
   const m = text.match(/## Profile([\s\S]*?)(?=\n## |\n*$)/);
   const section = m ? m[1] : "";
   const pick = (label) => {
@@ -281,7 +308,10 @@ export async function reset(chatId) {
 // regardless of whether onboarding came via the conversational flow or via
 // the /profile menu. (Plan 011 + 012)
 export async function isNewUser(chatId) {
-  const profile = await readUserProfile(chatId);
+  return profileNeedsOnboarding(await readUserProfile(chatId));
+}
+
+export function profileNeedsOnboarding(profile) {
   return !profile.name || !profile.location || profile.interests.length === 0;
 }
 

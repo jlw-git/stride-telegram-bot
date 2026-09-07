@@ -19,6 +19,7 @@ import { setBundledPrompts } from "./prompts.js";
 import { AGENTS_MD, SOUL_MD } from "./bundledPrompts.js";
 import { registerHandlers } from "./app.js";
 import { tick } from "./scheduler.js";
+import { coachingConfigFromEnv } from "./coachConfig.js";
 
 setBundledPrompts({ agents: AGENTS_MD, soul: SOUL_MD });
 
@@ -36,6 +37,7 @@ let _memoryRetrieval = false;
 
 function getBot(env) {
   if (_bot) return _bot;
+  const coaching = coachingConfigFromEnv(env);
   _model = env.OPENROUTER_MODEL || "nvidia/nemotron-3-nano-30b-a3b:free";
   // HPB/OnePA event scout model (Plan 026). Set EVENT_SCOUT_MODEL=off to disable.
   _scoutModel = env.EVENT_SCOUT_MODEL ?? "perplexity/llama-3.1-sonar-large-128k-online";
@@ -67,10 +69,11 @@ function getBot(env) {
     },
   });
   // botInfo speeds up cold starts (skips a getMe call on first webhook).
-  _bot = createTelegramBot(env.TELEGRAM_BOT_TOKEN, {
+  const bot = createTelegramBot(env.TELEGRAM_BOT_TOKEN, {
     botInfo: env.BOT_INFO ? JSON.parse(env.BOT_INFO) : undefined,
   });
-  registerHandlers(_bot, _llm, _model, _allowList, _scoutModel, _safetyModel, _coachToolcalls, _reportNarrative, _memoryRetrieval);
+  registerHandlers(bot, _llm, _model, _allowList, _scoutModel, _safetyModel, _coachToolcalls, _reportNarrative, _memoryRetrieval, coaching);
+  _bot = bot;
   return _bot;
 }
 

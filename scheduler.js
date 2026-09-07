@@ -42,6 +42,7 @@ import { withChatLock } from "./chatLock.js";
 // Memory agent (Plan 038/040): consolidate a chat's log into durable USER.md
 // Notes at most ~once a day per chat.
 const MEMORY_CONSOLIDATE_MIN_GAP_MS = 20 * 60 * 60 * 1000;
+const memoryRuns = new Map();
 
 // Refresh the running.sg event cache once a week (Sundays).
 // Stale tolerance: if the last scrape was < 7 days ago, skip.
@@ -140,7 +141,10 @@ export async function tick(bot, llm, model, plannerOn, memoryOn, reportNarrative
     try {
       // Share the conversation/callback lock. A reply or edit must finish before
       // a scheduler message claims the next reply, and overlapping ticks dedup.
-      await withChatLock(chatId, () => processChat(bot, chatId, now, planner, mem, report));
+      await withChatLock(chatId, () => processChat(bot, chatId, now, planner, report));
+      // Await maintenance for the scheduler/Worker lifetime, but let user
+      // turns take the chat lock while its model is thinking.
+      await maybeConsolidateMemory(chatId, now, mem);
     } catch (err) {
       log("tick_error", { chatId, error: err.message });
       console.error(`Scheduler error for chat ${chatId}:`, err);
@@ -148,7 +152,7 @@ export async function tick(bot, llm, model, plannerOn, memoryOn, reportNarrative
   }
 }
 
-async function processChat(bot, chatId, now, planner = { plannerOn: false }, mem = { on: false }, report = { on: false }) {
+async function processChat(bot, chatId, now, planner = { plannerOn: false }, report = { on: false }) {
   const [state, profile] = await Promise.all([
     readState(chatId),
     readUserProfile(chatId),
@@ -171,13 +175,26 @@ async function processChat(bot, chatId, now, planner = { plannerOn: false }, mem
   // conversation using the snapshot from the beginning of this tick.
   await maybeFireWeeklyNudge(bot, chatId, await readState(chatId), now, arm, profile, planner);
   await maybeFireAutoReport(bot, chatId, profile, state, now, report);
-  await maybeConsolidateMemory(chatId, state, now, mem);
 }
 
 // Memory agent (Plan 040): distil the chat's log into durable USER.md Notes.
 // Paced to ~once a day per chat; gated by MEMORY_AGENT. Errors never abort a tick.
-async function maybeConsolidateMemory(chatId, state, now, mem) {
+async function maybeConsolidateMemory(chatId, now, mem) {
   if (!mem?.on) return;
+  const key = String(chatId);
+  if (memoryRuns.has(key)) return memoryRuns.get(key);
+  const run = runMemoryConsolidation(chatId, now, mem);
+  memoryRuns.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (memoryRuns.get(key) === run) memoryRuns.delete(key);
+  }
+}
+
+async function runMemoryConsolidation(chatId, now, mem) {
+  const state = await withChatLock(chatId, () => readState(chatId));
+  if (state.coaching_paused) return;
   const last = state.last_memory_consolidation_at ? Date.parse(state.last_memory_consolidation_at) : null;
   if (last && now.getTime() - last < MEMORY_CONSOLIDATE_MIN_GAP_MS) return;
   try {
@@ -185,6 +202,7 @@ async function maybeConsolidateMemory(chatId, state, now, mem) {
     if (res.consolidated || res.reason !== "insufficient_memory") {
       log("memory_consolidated", { chatId, ...res });
     }
+    if (res.reason === "stale_snapshot" || res.reason === "coaching_paused") return;
     // Fold any not-yet-processed historical archives into Notes too (Plan 046).
     const arc = await consolidateArchives(chatId, mem.llm, mem.model);
     if (arc.consolidated) log("archives_consolidated", { chatId, ...arc });
