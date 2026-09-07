@@ -1,6 +1,8 @@
 // Parse Stride's ```json ... ``` Week Card block out of an assistant message,
 // format it as a Telegram-friendly text card, and build a calendar .ics file.
 
+import { SGT_OFFSET_MS, sgtDateParts } from "./singaporeTime.js";
+
 const JSON_BLOCK_RE = /```json\s*(\{[\s\S]*?\})\s*```/;
 const ONBOARD_RE = /ONBOARD_COMPLETE:\s*(\{[\s\S]*?\})/;
 // Incremental onboarding save markers (plan 021 / onboarding fix).
@@ -85,12 +87,83 @@ export function formatCard(card) {
   return lines.join("\n");
 }
 
-// Build an .ics file as a UTF-8 Buffer. Day/time parsing is best-effort:
-// expects card.day like "Tuesday" and card.time like "7pm" or "7:30pm".
-export function buildIcs(card) {
-  const start = nextOccurrence(card.day, card.time);
-  if (!start) return null;
-  const end = new Date(start.getTime() + 30 * 60 * 1000);
+// An explicit duration takes precedence. Only an omitted/blank duration may be
+// recovered from the activity label; unreadable values must be clarified.
+export function resolveDurationMinutes(card) {
+  if (!card || typeof card !== "object") return null;
+  const raw = card.duration;
+  const omitted = raw == null || (typeof raw === "string" && !raw.trim());
+  if (omitted) {
+    if (typeof card.activity !== "string") return null;
+    const matches = [...card.activity.matchAll(/(?<![\w.+-])(\d+(?:\.\d+)?)\s*(?:[-–]\s*)?(hours?|hrs?|h|minutes?|mins?|m)\b/gi)];
+    if (!matches.length) return null;
+    // Do not turn a duration range ("10–15 min") into its upper bound, or
+    // silently combine alternatives ("10 min walk or 20 min run").
+    const first = matches[0];
+    if (/\d\s*[-–]\s*$/.test(card.activity.slice(0, first.index))) return null;
+    if (matches.length > 1 && matches.some((match, i) => i > 0 && !/^\s*(?:and\s*)?$/.test(card.activity.slice(matches[i - 1].index + matches[i - 1][0].length, match.index)))) return null;
+    return parseDuration(matches.map((match) => match[0]).join(" "));
+  }
+  if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 ? raw : null;
+  return typeof raw === "string" ? parseDuration(raw) : null;
+}
+
+function parseDuration(text) {
+  const value = text.trim();
+  if (/^\d+(?:\.\d+)?$/.test(value)) return Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null;
+  const matches = [...value.matchAll(/(\d+(?:\.\d+)?)\s*(?:[-–]\s*)?(hours?|hrs?|h|minutes?|mins?|m)\b/gi)];
+  if (!matches.length) return null;
+  let cursor = 0;
+  let total = 0;
+  const units = new Set();
+  for (const match of matches) {
+    if (!/^\s*(?:and\s*)?$/.test(value.slice(cursor, match.index))) return null;
+    const unit = /^h/i.test(match[2]) ? "hours" : "minutes";
+    if (units.has(unit)) return null;
+    units.add(unit);
+    total += Number(match[1]) * (unit === "hours" ? 60 : 1);
+    cursor = match.index + match[0].length;
+  }
+  return !value.slice(cursor).trim() && Number.isFinite(total) && total > 0 ? total : null;
+}
+
+function escapeIcsText(value) {
+  return value.replace(/\\/g, "\\\\").replace(/\r\n|\r|\n/g, "\\n").replace(/;/g, "\\;").replace(/,/g, "\\,");
+}
+
+// RFC 5545: each physical content line is at most 75 octets, including the
+// leading space on a continuation. Iterate code points to preserve UTF-8.
+function foldIcsLine(line) {
+  const lines = [];
+  let current = "";
+  let bytes = 0;
+  for (const character of line) {
+    const width = Buffer.byteLength(character, "utf8");
+    if (bytes + width > 75) {
+      lines.push(current);
+      current = " ";
+      bytes = 1;
+    }
+    current += character;
+    bytes += width;
+  }
+  lines.push(current);
+  return lines.join("\r\n");
+}
+
+// Pass the already-resolved `start` when saving or retrying a goal. Resolving a
+// relative day again could otherwise move the exported event on a later retry.
+export function buildIcs(card, { start: savedStart, now = new Date() } = {}) {
+  if (!card || typeof card !== "object" || !(now instanceof Date) || !Number.isFinite(now.getTime())) return null;
+  const validText = (value) => typeof value === "string" && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value);
+  if (!validText(card.activity) || !card.activity.trim() || !validText(card.location) || !card.location.trim()) return null;
+  if (card.benefit != null && !validText(card.benefit)) return null;
+  const duration = resolveDurationMinutes(card);
+  if (duration == null) return null;
+  const start = savedStart === undefined ? nextOccurrence(card.day, card.time, now) : savedStart;
+  if (!(start instanceof Date) || !Number.isFinite(start.getTime())) return null;
+  const end = new Date(start.getTime() + duration * 60 * 1000);
+  if (!Number.isFinite(end.getTime()) || end <= start) return null;
 
   const dt = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
   const uid = `stride-${start.getTime()}@stride.local`;
@@ -101,64 +174,72 @@ export function buildIcs(card) {
     "PRODID:-//Stride//Health Coach//EN",
     "BEGIN:VEVENT",
     `UID:${uid}`,
-    `DTSTAMP:${dt(new Date())}`,
+    `DTSTAMP:${dt(now)}`,
     `DTSTART:${dt(start)}`,
     `DTEND:${dt(end)}`,
-    `SUMMARY:${card.activity} (Stride)`,
-    `DESCRIPTION:${card.benefit}`,
-    `LOCATION:${card.location}`,
+    `SUMMARY:${escapeIcsText(card.activity)} (Stride)`,
+    `DESCRIPTION:${escapeIcsText(card.benefit ?? "")}`,
+    `LOCATION:${escapeIcsText(card.location)}`,
     "BEGIN:VALARM",
     "ACTION:DISPLAY",
     "TRIGGER:-PT30M",
-    `DESCRIPTION:Reminder: ${card.activity}`,
+    `DESCRIPTION:${escapeIcsText(`Reminder: ${card.activity}`)}`,
     "END:VALARM",
     "END:VEVENT",
     "END:VCALENDAR",
-  ].join("\r\n");
+  ].map(foldIcsLine).join("\r\n") + "\r\n";
 
   return Buffer.from(ics, "utf8");
 }
 
-// Resolve a Week Card's day + time strings into a concrete Date in local time.
-// Handles literal day names ("Tuesday"), and the relative shorthands the LLM
-// often emits ("Today", "Tonight", "Tomorrow"). Time can be a single value
-// ("7pm", "7:30pm") or a range ("7-9pm", "7:30-8:30pm") — the start is used.
-// Returns null if either is unparseable. (Plan 009)
-export function nextOccurrence(dayName, timeStr) {
-  if (!dayName || !timeStr) return null;
-  const dayKey = dayName.toLowerCase().trim();
+const WEEKDAYS = new Map([
+  ["sun", 0], ["sunday", 0], ["mon", 1], ["monday", 1],
+  ["tue", 2], ["tues", 2], ["tuesday", 2], ["wed", 3], ["weds", 3], ["wednesday", 3],
+  ["thu", 4], ["thur", 4], ["thurs", 4], ["thursday", 4],
+  ["fri", 5], ["friday", 5], ["sat", 6], ["saturday", 6],
+]);
 
-  const now = new Date();
-  const target = new Date(now);
-
-  if (dayKey === "today" || dayKey === "tonight") {
-    // No date adjustment — keep today.
-  } else if (dayKey === "tomorrow") {
-    target.setDate(now.getDate() + 1);
-  } else {
-    const days = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
-    const targetDay = days.indexOf(dayKey);
-    if (targetDay === -1) return null;
-    const diff = (targetDay - now.getDay() + 7) % 7 || 7;
-    target.setDate(now.getDate() + diff);
+function parseExactTime(text) {
+  if (typeof text !== "string") return null;
+  const value = text.trim().replace(/\s+SGT$/i, "").toLowerCase();
+  if (value === "noon") return { hour: 12, minute: 0 };
+  if (value === "midnight") return { hour: 0, minute: 0 };
+  const twelveHour = value.match(/^(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?$/);
+  if (twelveHour) {
+    const hour = Number(twelveHour[1]);
+    const minute = Number(twelveHour[2] ?? 0);
+    if (hour < 1 || hour > 12 || minute > 59) return null;
+    return { hour: hour % 12 + (twelveHour[3] === "p" ? 12 : 0), minute };
   }
+  // A zero-padded HH:mm is an explicit 24-hour time. A bare "7" or "7:30"
+  // needs an AM/PM clarification; ranges likewise need one agreed start.
+  const twentyFourHour = value.match(/^(\d{2}):(\d{2})$/);
+  if (!twentyFourHour) return null;
+  const hour = Number(twentyFourHour[1]);
+  const minute = Number(twentyFourHour[2]);
+  return hour <= 23 && minute <= 59 ? { hour, minute } : null;
+}
 
-  // Time: capture start of an optional range (e.g. "7-9pm" → 7pm). The am/pm
-  // attaches to the *end* of the whole expression, so we infer it for the start.
-  const m = timeStr.match(
-    /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:[-–]\s*\d{1,2}(?::\d{2})?\s*(am|pm)?)?/i,
-  );
-  if (!m) return null;
-  let h = parseInt(m[1], 10);
-  const min = m[2] ? parseInt(m[2], 10) : 0;
-  const ampm = (m[3] || m[4] || "").toLowerCase();
-  if (ampm === "pm" && h < 12) h += 12;
-  if (ampm === "am" && h === 12) h = 0;
-
-  target.setHours(h, min, 0, 0);
-
-  // For "today/tonight" cases, if the parsed time is already in the past,
-  // we don't push to tomorrow — the user explicitly said today/tonight.
-  // The reminder/check-in scheduler handles past times safely.
+// Always resolve in Singapore time. Named weekdays mean the next future slot,
+// including later today. Explicit Today/Tonight never silently roll forward.
+export function nextOccurrence(dayName, timeStr, now = new Date()) {
+  if (typeof dayName !== "string") return null;
+  const dayKey = dayName.trim().toLowerCase().replace(/\.$/, "");
+  const parts = sgtDateParts(now);
+  const time = parseExactTime(timeStr);
+  if (!parts || !time) return null;
+  let offset = 0;
+  const explicitToday = dayKey === "today" || dayKey === "tonight";
+  if (dayKey === "tomorrow") offset = 1;
+  else if (!explicitToday) {
+    const weekday = WEEKDAYS.get(dayKey);
+    if (weekday === undefined) return null;
+    offset = (weekday - parts.weekday + 7) % 7;
+  }
+  const target = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + offset, time.hour, time.minute) - SGT_OFFSET_MS);
+  if (target <= now) {
+    if (explicitToday) return null;
+    target.setUTCDate(target.getUTCDate() + 7);
+  }
   return target;
 }

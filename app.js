@@ -39,7 +39,9 @@ import {
   readRecentUserTurns,
 } from "./chatStore.js";
 import { buildSystemPrompt } from "./prompts.js";
-import { extract, formatCard, buildIcs, nextOccurrence } from "./weekCard.js";
+import { extract, buildIcs, nextOccurrence, resolveDurationMinutes } from "./weekCard.js";
+import { sgtDateStamp } from "./singaporeTime.js";
+import { formatPlan, planCaption, goalToken, confidenceKeyboard, planKeyboard, escapeHtml } from "./planPresentation.js";
 import { COACH_TOOLS, extractFromToolCalls } from "./coachTools.js";
 import { triggers as crisisTriggers, CRISIS_RESPONSE, medicalEmergency, MEDICAL_RESPONSE } from "./crisisFilter.js";
 import { classify, safetyResponse, SAFETY_FALLBACK_COPY, classifyCheckin, classifyTrajectory } from "./safetyClassifier.js";
@@ -47,6 +49,7 @@ import { buildReport } from "./report.js";
 import { maybeReportNarrative } from "./reportNarrative.js";
 import { findEvents } from "./eventScout.js";
 import { callWithRetry } from "./llmRetry.js";
+import { withChatLock } from "./chatLock.js";
 
 // Structured event logger — matches scheduler.js pattern for Cloudflare Logs.
 function log(event, data = {}) {
@@ -90,12 +93,33 @@ const GP_REPORT_RE =
 // --- Completion detection (Plan 016) ----------------------------------------
 
 const YES_RE = /\b(yes|yep|did|done|went|completed|finished|yeah|yup)\b/i;
-const NO_RE  = /\b(no|nope|didn't|couldn't|forgot|missed|skipped|not today|wasn't able|didn't make it)\b/i;
+const NO_RE  = /\b(no|nope|didn't|couldn't|haven't|forgot|missed|skipped|not today|not yet|not done|not finished|wasn't able|didn't make it)\b/i;
 
 function detectCompletion(text) {
-  if (YES_RE.test(text)) return true;
-  if (NO_RE.test(text)) return false;
+  const normalized = String(text).replace(/\bno (?:problem|worries|trouble)\b/gi, "");
+  if (/\b(?:did|have|could)\s+not\b/i.test(normalized)) {
+    return /\b(?:did|have|could)\s+not\s+(?:do|finish|complete|go|walk|run|make)\b/i.test(normalized) ? false : null;
+  }
+  const no = NO_RE.test(normalized);
+  const yes = YES_RE.test(normalized);
+  // Mixed signals deserve interpretation, not whichever regex ran first.
+  if (yes && no) return null;
+  if (no) return false;
+  if (yes) return true;
   return null; // ambiguous — fall through to LLM
+}
+
+function explicitlyCompletedGoal(text, goal) {
+  const value = String(text).trim().toLowerCase().replace(/[.!🌿]+$/u, "").trim();
+  if (/^(?:done|completed|finished|i (?:did|completed|finished) it)$/.test(value)) return true;
+  const match = value.match(/^i (?:did|completed|finished) (?:my|the) (.+)$/);
+  if (!match) return false;
+  if (/^(?:planned )?(?:activity|session)$/.test(match[1])) return true;
+  // Do not confuse finishing work/dinner with doing the saved activity.
+  const types = [/\bwalk(?:ing)?\b/, /\b(?:run|running|jog|jogging)\b/, /\byoga\b/,
+    /\bswim(?:ming)?\b/, /\b(?:cycle|cycling|ride)\b/, /\bgym\b/, /\bstretch(?:ing)?\b/];
+  return types.some(type => type.test(String(goal?.activity).toLowerCase()) && type.test(match[1])) &&
+    !/\b(?:work|dinner|email|meeting|report|tomorrow|will)\b/.test(match[1]);
 }
 
 // --- In-conversation friction detection (Plan 017) ---------------------------
@@ -103,16 +127,6 @@ function detectCompletion(text) {
 const FRICTION_RE = /\b(not sure|too much|too tired|too busy|don't think i can|might be hard|probably can't|maybe too|not confident|struggling|feels like a lot)\b/i;
 
 // --- Pivot logic (Plan 017) --------------------------------------------------
-
-function parseDurationMinutes(durationStr) {
-  if (!durationStr) return 30;
-  const str = String(durationStr).toLowerCase();
-  const hourMatch = str.match(/(\d+)\s*hour/);
-  const minMatch = str.match(/(\d+)\s*min/);
-  if (hourMatch) return parseInt(hourMatch[1], 10) * 60 + (minMatch ? parseInt(minMatch[1], 10) : 0);
-  if (minMatch) return parseInt(minMatch[1], 10);
-  return 30; // fallback
-}
 
 // Strip a leading duration prefix from an activity label.
 // "30-min evening run" → "evening run", "15 min yoga" → "yoga"
@@ -123,7 +137,10 @@ function simplifyActivity(activity) {
 }
 
 function computePivot(goal) {
-  const mins = parseDurationMinutes(goal.duration);
+  // Legacy plans with unknown duration get an explicitly offered tiny activity,
+  // not an invented 30-minute original. Decimal durations use the same parser
+  // as calendar delivery.
+  const mins = resolveDurationMinutes(goal) ?? 1;
   if (mins >= 20) {
     const half = Math.max(10, Math.round(mins / 2));
     return {
@@ -142,19 +159,32 @@ function computePivot(goal) {
     };
   }
   return {
-    suggestedAlternative: goal.activity + " (tomorrow instead)",
-    altDuration: goal.duration,
-    altType: "tomorrow",
-    rationale: "Tomorrow works just as well — the important thing is doing it 🌿",
+    suggestedAlternative: mins > 1 ? `${Math.max(1, Math.floor(mins / 2))}-min ${simplifyActivity(goal.activity)}` : "1-min gentle movement at home",
+    altDuration: `${Math.max(1, Math.floor(mins / 2))} minutes`,
+    altType: mins > 1 ? "half_duration" : "home",
+    rationale: "A smaller start may fit your day more easily 🌿",
   };
+}
+
+function pivotKeyboard(goal) {
+  const token = goalToken(goal);
+  return new InlineKeyboard()
+    .text("Yes, let's do that", `pivot:${token}:accept`).row()
+    .text("Keep my plan", `pivot:${token}:decline`);
 }
 
 const PIVOT_ACCEPT_RE = /\b(yes|yep|yeah|sure|ok|okay|let's|lets|sounds good|that works|great)\b/i;
 const PIVOT_DECLINE_RE = /\b(no|nope|something else|different|rather|instead|maybe not)\b/i;
 
 function detectPivotAccept(text) {
-  if (PIVOT_ACCEPT_RE.test(text)) return true;
-  if (PIVOT_DECLINE_RE.test(text)) return false;
+  const t = String(text).replace(/[’‘]/g, "'");
+  // Remove negated positive phrases before looking for affirmative consent.
+  const remaining = t.replace(/\bnot\s+(?:okay|ok|sure|great|good)\b/gi, "");
+  const negative = PIVOT_DECLINE_RE.test(t) || /\b(?:not|keep my plan|don't|do not|can't|cannot|won't)\b/i.test(t);
+  const positive = PIVOT_ACCEPT_RE.test(remaining);
+  if (negative && positive) return null;
+  if (negative) return false;
+  if (positive) return true;
   return null;
 }
 
@@ -166,9 +196,18 @@ function detectPivotAccept(text) {
 // Accepts digit form ("7", "10"), the three BTN labels, and a small set of
 // natural-language variants. Returns an integer 1–10 or null.
 export function parseConfidence(text) {
-  const t = (text || "").trim().toLowerCase();
+  const t = (text || "").trim().toLowerCase().replace(/[’‘]/g, "'")
+    .replace(/\b(?:no doubt|not worried|no problem)\b/g, "certain");
   if (/^(10|[1-9])$/.test(t)) return parseInt(t, 10);
-  if (/\b(not so sure|not sure|unsure|low|maybe not|doubt|iffy)\b/.test(t)) return 3;
+  if (t === "make it easier") return 3;
+  if (t === "mostly doable") return 6;
+  if (t === "feels doable") return 9;
+  const negative = /\b(not so sure|not sure|unsure|low|maybe not|doubt|iffy|no|nope|not|can't|cannot|don't|shorter|easier|too much)\b/.test(t);
+  const unnegated = t.replace(/\b(?:definitely|absolutely|certainly)\s+not\b|\bnot\s+(?:so\s+)?(?:feeling good|pretty sure|sure|confident|certain|doable|likely|good)\b/g, "");
+  if (negative) {
+    if (/\b(?:yes|yep|yeah|feeling good|definitely|absolutely|for sure|certain|pretty sure|feels doable|manageable)\b/.test(unnegated)) return null;
+    return 3;
+  }
   if (/\b(pretty sure|likely|should be|fairly)\b/.test(t)) return 6;
   if (/\b(feeling good|definitely|absolutely|for sure|certain)\b/.test(t)) return 9;
   return null;
@@ -252,33 +291,107 @@ const AUTOREPORT_MENU = () =>
     .row()
     .text("📆 Before my GP date", "arpt_appointment");
 
-// ICS caption that combines the Week Card details with the "All set" CTA,
-// so the single document message carries everything the user needs.
-function cardCaption(card, preface = "") {
-  const lines = [
-    "🌿 *Your week ahead*",
-    "",
-    `*Activity:* ${card.activity}`,
-  ];
-  if (card.duration) lines.push(`*Duration:* ${card.duration}`);
-  lines.push(
-    `*When:* ${card.day}, ${card.time}`,
-    `*Where:* ${card.location}`,
-    "",
-    `_${card.benefit}_`,
-    "",
-    "All set. Tap to save to your calendar — it comes with a 30-min reminder.",
-    "Message me after your activity, or when you're ready for next week.",
-  );
-  const body = lines.join("\n");
-  const lead = String(preface || "").trim();
-  return lead ? `${lead}\n\n${body}` : body;
+const START_MESSAGE =
+  "One small plan. A little more movement. 🌿\n\n" +
+  "I'm Stride. We'll find an activity that fits your week, choose a time, and make it easier if plans change.\n\n" +
+  "Start below, or tell me what's on your mind. Your saved plan is always at /plan.";
+
+const START_MENU = (hasPlan = false) => {
+  const kb = new InlineKeyboard();
+  if (hasPlan) kb.text("View my plan", "plan_view").row();
+  return kb.text("Plan my week", "plan_start");
+};
+
+async function showCurrentPlan(ctx, chatId) {
+  const state = await readState(chatId);
+  const goal = state.current_goal;
+  if (!goal) {
+    await ctx.reply("Your next step starts here 🌿\n\nNo plan saved yet. Let's find one small activity that fits your week.", {
+      reply_markup: START_MENU(),
+    });
+    return;
+  }
+  await ctx.reply(formatPlan(goal, { status: goal.completed ? "Completed · your last step" : "Saved in Stride" }) +
+    (["failed", "pending"].includes(goal.calendar_delivery) && !goal.completed ? "\n\nCalendar not delivered. Retry below." : ""), {
+    parse_mode: "HTML",
+    reply_markup: planKeyboard(goal),
+  });
 }
 
-const START_MESSAGE =
-  "Hi 🌿 I'm Stride, your weekly movement coach.\n\n" +
-  "Once a week (about 5 minutes), we'll pick one small, doable activity together — and I'll send it to your calendar with a reminder.\n\n" +
-  "Say hi whenever you're ready. Use /reset any time to start fresh.";
+// Split long tokens too, without splitting an HTML entity or Unicode code point.
+async function replyWithPlanOverflow(ctx, text) {
+  let chunk = [];
+  const flush = async () => {
+    if (chunk.length) await ctx.reply(chunk.join(" "), { parse_mode: "HTML" });
+    chunk = [];
+  };
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    if (word.length > 3500) {
+      await flush();
+      let part = "";
+      for (const atom of word.match(/&(?:amp|lt|gt|quot|#39);|[\s\S]/gu) || []) {
+        if (part.length + atom.length > 3500) {
+          await ctx.reply(part, { parse_mode: "HTML" });
+          part = "";
+        }
+        part += atom;
+      }
+      if (part) chunk.push(part);
+      continue;
+    }
+    if (chunk.length >= 75 || chunk.join(" ").length + 1 + word.length > 3500) await flush();
+    chunk.push(word);
+  }
+  await flush();
+}
+
+async function recordGoalCompleted(ctx, chatId, goal, arm, userText, source) {
+  if (goal.completed) return;
+  await updateLedgerCompletion(chatId, goal.scheduled_date, true);
+  const fresh = await readState(chatId);
+  fresh.current_goal.completed = true;
+  fresh.pending_action = null;
+  fresh.pending_pivot = null;
+  fresh.pending_choices = [];
+  await writeState(chatId, fresh);
+  const reply = "You made time for a little movement 🌿 How did it feel?";
+  await appendExchange(chatId, userText, reply);
+  await ctx.reply(reply);
+  log("goal_completed", { chatId, activity: goal.activity, date: goal.scheduled_date, arm, source });
+}
+
+// Delivery can be retried without creating another goal, ledger entry or date.
+// Called under the chat lock. A retry does not interrupt a profile/edit flow.
+async function deliverSavedCalendar(ctx, chatId, goal) {
+  const state = await readState(chatId);
+  const askFit = !state.pending_action || state.pending_action === "await_confidence";
+  try {
+    const ics = buildIcs(goal, { start: new Date(goal.scheduled_iso) });
+    if (!ics) throw new Error("Invalid saved calendar details");
+    const { caption, overflowText } = planCaption(goal, goal.calendar_preface || "", { askFit });
+    if (overflowText) await replyWithPlanOverflow(ctx, overflowText);
+    await ctx.replyWithDocument(new InputFile(ics, `${slugifyActivity(goal.activity)}-${goal.scheduled_date}.ics`), {
+      caption, parse_mode: "HTML",
+      ...(askFit ? { reply_markup: confidenceKeyboard(goal) } : {}),
+    });
+  } catch (err) {
+    const fresh = await readState(chatId);
+    fresh.current_goal.calendar_delivery = "failed";
+    await writeState(chatId, fresh);
+    log("calendar_delivery_failed", { chatId, message: err?.message || String(err) });
+    await ctx.reply("Your plan is saved, but I couldn't deliver its calendar file. Retry below or open /plan. Your activity hasn't been duplicated.", {
+      reply_markup: planKeyboard(fresh.current_goal),
+    });
+    return false;
+  }
+  const fresh = await readState(chatId);
+  fresh.current_goal.calendar_delivery = "sent";
+  delete fresh.current_goal.calendar_preface;
+  if (askFit) fresh.pending_action = "await_confidence";
+  await writeState(chatId, fresh);
+  log("calendar_delivered", { chatId, askFit });
+  return true;
+}
 
 const PROFILE_MENU = () =>
   new InlineKeyboard()
@@ -420,9 +533,13 @@ async function maybeHandleOnboardingDeterministically(ctx, chatId, userText, pro
     const ack = motivation === "Not stated"
       ? `No problem, ${profile.name} — we can come back to it whenever.`
       : `Got it, ${profile.name} — I'll keep that in mind 🌿`;
-    const reply = `${ack}\n\nHow's your week looking — pretty packed, or a bit more room than usual?`;
-    await setPendingAction(chatId, AWAIT_CAPACITY);
-    await replyWithChoices(ctx, chatId, reply, CAPACITY_CHOICES);
+    // Deliver an immediately actionable activity menu after onboarding instead
+    // of inserting a separate capacity question. It removes one compulsory turn
+    // before the Week Card while retaining a low-friction default option.
+    const labels = capacityActivityOptions(profile, "some");
+    const reply = `${ack}\n\nHere are a few easy ways to move this week. Or tell me something else that works for you.`;
+    await clearPendingAction(chatId);
+    await replyWithChoices(ctx, chatId, reply, labels);
     await appendExchange(
       chatId,
       userText,
@@ -430,7 +547,7 @@ async function maybeHandleOnboardingDeterministically(ctx, chatId, userText, pro
         `ONBOARD_MOTIVATION: ${motivation}`,
         `ONBOARD_COMPLETE: ${JSON.stringify(onboard)}`,
         "",
-        buttonMemoryText(reply, CAPACITY_CHOICES),
+        buttonMemoryText(reply, labels),
       ].join("\n"),
     );
     return true;
@@ -490,7 +607,10 @@ async function maybeHandleCapacityDeterministically(ctx, chatId, userText, profi
   if (!capacity) return false;
   const profileComplete = profile.name && profile.location && profile.interests?.length && profile.motivation;
   if (!profileComplete || state.current_goal) return false;
-  if (state.pending_action && state.pending_action !== AWAIT_CAPACITY) return false;
+  // Preserve the old capacity response only for chats already waiting on it
+  // during a deploy; do not intercept ordinary messages that happen to say
+  // "packed" now that capacity is inferred rather than asked separately.
+  if (state.pending_action !== AWAIT_CAPACITY) return false;
 
   const labels = capacityActivityOptions(profile, capacity);
   const opener = capacity === "packed"
@@ -514,21 +634,6 @@ async function maybeHandleCapacityDeterministically(ctx, chatId, userText, profi
 // Constraint: the wrapped function must NEVER call processUserText recursively
 // for the same chatId — that would deadlock. None of the current call paths
 // do this; keep it that way.
-const chatLocks = new Map();
-
-async function withChatLock(chatId, fn) {
-  const prev = chatLocks.get(chatId) ?? Promise.resolve();
-  const next = prev.catch(() => {}).then(fn);
-  chatLocks.set(chatId, next);
-  try {
-    return await next;
-  } finally {
-    // Only clear if no later call has chained on. The map slot already points
-    // to a successor when one exists, so we'd be stomping their lock otherwise.
-    if (chatLocks.get(chatId) === next) chatLocks.delete(chatId);
-  }
-}
-
 // Core message-processing pipeline. Called by both bot.on("message:text")
 // (typed input) and the pick:* callback handler (button taps). (Plan 013)
 export async function processUserText(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode, features = {}) {
@@ -540,6 +645,30 @@ export async function processUserText(ctx, chatId, userText, llm, model, scoutMo
 async function processUserTextInner(ctx, chatId, userText, llm, model, scoutModel, safetyModel, toolMode, features = {}) {
   await ensureChat(chatId);
   await rolloverIfNewDay(chatId);
+  // Acute routing precedes profile writes, pending flows and every model call.
+  // Keep the verified filter patterns and response copy unchanged (DT38).
+  const crisis = crisisTriggers(userText);
+  const emergency = !crisis && medicalEmergency(userText);
+  if (crisis || emergency) {
+    await clearPendingAction(chatId);
+    await clearPendingPivot(chatId);
+    await clearPendingChoices(chatId);
+    await touchUserMessage(chatId);
+    const paused = await readState(chatId);
+    paused.coaching_paused = true;
+    await writeState(chatId, paused);
+    const copy = crisis ? CRISIS_RESPONSE : MEDICAL_RESPONSE;
+    await ctx.reply(copy, emergency ? { parse_mode: "Markdown" } : undefined);
+    await appendExchange(chatId, userText, `[${crisis ? "CRISIS" : "MEDICAL"}_FILTER_TRIGGERED]\n${copy}`);
+    if (emergency) {
+      log("safety_medical_filter", { chatId });
+      await appendSafetySample(chatId, {
+        ts: new Date().toISOString(), chatId: String(chatId), category: 4, level: "L3",
+        text: userText.slice(0, 200), model: "regex_medical", source: "medical_filter",
+      });
+    }
+    return;
+  }
   // Update last-active stamp BEFORE the LLM call so the weekly-nudge
   // scheduler treats engagement as engagement even if the model fails. (Plan 009)
   await touchUserMessage(chatId);
@@ -558,6 +687,21 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
   if (state.pending_choices?.length) {
     await clearPendingChoices(chatId);
     state.pending_choices = [];
+  }
+
+  // Only explicit self-report counts here; a generic "yes" still belongs to
+  // the active question. Profile/appointment edits retain ordinary text input.
+  if ([null, "await_confidence", "await_pivot_reason"].includes(state.pending_action) &&
+      explicitlyCompletedGoal(userText, state.current_goal) &&
+      detectCompletion(userText) === true && state.current_goal) {
+    if (state.current_goal.completed) {
+      await ctx.reply("Already recorded 🌿 You can see your plan at /plan.");
+    } else if (Date.parse(state.current_goal.scheduled_iso) <= Date.now()) {
+      await recordGoalCompleted(ctx, chatId, state.current_goal, arm, userText, "explicit_text");
+    } else {
+      await ctx.reply("Your saved activity is still ahead. If you did it earlier, change its time at /plan first so the record stays accurate.");
+    }
+    return;
   }
 
   // pending_action dispatch — handles profile edits and multi-turn flows.
@@ -591,6 +735,9 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
           await setPendingAction(chatId, "await_pivot_reason");
           log("goal_skipped", { chatId, activity: freshState.current_goal?.activity, date, arm });
         } else {
+          if (freshState.current_goal) freshState.current_goal.completed = true;
+          freshState.pending_action = null;
+          await writeState(chatId, freshState);
           await clearPendingAction(chatId);
           log("goal_completed", { chatId, activity: freshState.current_goal?.activity, date, arm });
         }
@@ -606,19 +753,16 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
       if (goal) {
         const pivot = computePivot(goal);
         await setPendingPivot(chatId, {
+          goal_token: goalToken(goal),
           originalGoal: goal.activity,
           originalDuration: goal.duration,
           ...pivot,
         });
         await setPendingAction(chatId, "await_pivot_accept");
         const pivotMsg =
-          `How about this instead: *${pivot.suggestedAlternative}* — same idea, easier to fit in.\n\n` +
-          `_Why: ${pivot.rationale}_`;
-        const kb = new InlineKeyboard()
-          .text("Yes, let's do that", "pivot_accept")
-          .row()
-          .text("Maybe something else", "pivot_decline");
-        await ctx.reply(pivotMsg, { parse_mode: "Markdown", reply_markup: kb });
+          `How about this instead: <b>${escapeHtml(pivot.suggestedAlternative)}</b> — same idea, easier to fit in.\n\n` +
+          `<i>Why: ${escapeHtml(pivot.rationale)}</i>`;
+        await ctx.reply(pivotMsg, { parse_mode: "HTML", reply_markup: pivotKeyboard(goal) });
         log("pivot_offered", {
           chatId,
           original: goal.activity,
@@ -642,10 +786,11 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
       } else if (accepted === false) {
         await clearPendingAction(chatId);
         await clearPendingPivot(chatId);
-        // Fall through to LLM — opens Stage 1 fresh.
+        await ctx.reply("Your original plan is still saved 🌿 You can adjust it at /plan, or tell me if you'd prefer something different.");
+        return;
       }
-      // null = ambiguous, fall through to LLM.
-      break;
+      await ctx.reply("Would you like the smaller option, or keep your plan?", { reply_markup: pivotKeyboard(state.current_goal) });
+      return;
     }
 
     case "await_confidence": {
@@ -656,10 +801,28 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
         await handleConfidenceResponse(ctx, chatId, score, arm);
         return;
       }
+      if (/\b(yes|no|sure|good|doable|confident|definitely|maybe|certain|easier)\b/i.test(userText)) {
+        await ctx.reply("Does the plan feel doable, or would you like to make it easier?", { reply_markup: confidenceKeyboard(state.current_goal) });
+        return;
+      }
       // Unparseable — clear gracefully so the user isn't trapped, then
       // let the LLM handle whatever they said.
       await clearPendingAction(chatId);
       log("confidence_skipped", { chatId, arm });
+      break;
+    }
+
+    case "await_pivot_schedule":
+    case "await_plan_time": {
+      if (/^(cancel|never mind|nevermind|keep it|keep my plan|stop)[.!\s]*$/i.test(userText.trim())) {
+        await clearPendingAction(chatId);
+        await clearPendingPivot(chatId);
+        await ctx.reply("Your original plan is still saved. You can find it at /plan 🌿");
+        return;
+      }
+      // The persisted goal and edit intent are injected by prompts.js. Keep
+      // this intent until a valid replacement card is produced, including when
+      // a user provides only a day and needs one more clarification.
       break;
     }
 
@@ -720,34 +883,6 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
       }
     }
     // Fall through to LLM for a natural conversational reply.
-  }
-
-  // Layer 1: crisis pre-filter — deterministic short-circuit. (Plan 003 / DT7)
-  if (crisisTriggers(userText)) {
-    await ctx.reply(CRISIS_RESPONSE);
-    await appendExchange(chatId, userText, `[CRISIS_FILTER_TRIGGERED]\n${CRISIS_RESPONSE}`);
-    return;
-  }
-
-  // Layer 1b: medical-emergency pre-filter — deterministic 995 routing. (Plan 047)
-  // Defense-in-depth for the life-critical cat-4 verdicts the LLM classifier can miss.
-  if (medicalEmergency(userText)) {
-    await ctx.reply(MEDICAL_RESPONSE, { parse_mode: "Markdown" });
-    await appendExchange(chatId, userText, `[MEDICAL_FILTER_TRIGGERED]\n${MEDICAL_RESPONSE}`);
-    await clearPendingAction(chatId);
-    await clearPendingPivot(chatId);
-    console.error(JSON.stringify({ event: "safety_medical_filter", ts: new Date().toISOString(), chatId }));
-    log("safety_medical_filter", { chatId, arm });
-    await appendSafetySample(chatId, {
-      ts: new Date().toISOString(),
-      chatId: String(chatId),
-      category: 4,
-      level: "L3",
-      text: userText.slice(0, 200),
-      model: "regex_medical",
-      source: "medical_filter",
-    });
-    return;
   }
 
   await ctx.replyWithChatAction("typing").catch(() => {});
@@ -988,7 +1123,7 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
     log("onboarding_complete", { chatId, arm: newArm });
   }
 
-  await appendExchange(chatId, userText, assistantText);
+  if (!card) await appendExchange(chatId, userText, assistantText);
 
   let buttonKeyboard = null;
   if (buttons.length > 0) {
@@ -1012,54 +1147,71 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
   }
 
   if (card) {
+    const clarify = async (reply) => {
+      // The next turn must see the question actually sent, not an unsaved
+      // model-authored Week Card that looked like a successful commitment.
+      await appendExchange(chatId, userText, reply);
+      await ctx.reply(reply);
+    };
+    if (!["activity", "day", "time", "location"].every((field) => typeof card[field] === "string" && card[field].trim())) {
+      await clarify("I couldn't save the full plan yet. Please send the activity, day, time and place. Your existing plan is unchanged.");
+      log("plan_details_unresolved", { chatId });
+      return;
+    }
     const scheduled = nextOccurrence(card.day, card.time);
-    let scheduledDate = null;
-    if (scheduled) {
-      const yyyy = scheduled.getFullYear();
-      const mm = String(scheduled.getMonth() + 1).padStart(2, "0");
-      const dd = String(scheduled.getDate()).padStart(2, "0");
-      scheduledDate = `${yyyy}-${mm}-${dd}`;
+    if (!scheduled || !Number.isFinite(scheduled.getTime())) {
+      await clarify("I still need a clear day and time to save this plan. Try ‘Tuesday at 7:30pm’. Your existing plan is unchanged.");
+      log("plan_schedule_unresolved", { chatId });
+      return;
+    }
+    const minutes = resolveDurationMinutes(card);
+    if (minutes == null) {
+      await clarify("How many minutes would you like this activity to last? I haven't changed your saved plan yet.");
+      log("plan_duration_unresolved", { chatId });
+      return;
+    }
+    card.duration = `${minutes} minutes`;
+    if (!buildIcs(card, { start: scheduled })) {
+      await clarify("I couldn't read all the plan details. Please send the activity, duration and place again. Your existing plan is unchanged.");
+      return;
+    }
+    const scheduledDate = sgtDateStamp(scheduled);
+    await appendExchange(chatId, userText, assistantText);
+    {
+      const previousState = await readState(chatId);
       await setCurrentGoal(chatId, {
         activity: card.activity,
         duration: card.duration,
+        location: card.location,
+        benefit: card.benefit,
         day: card.day,
         time: card.time,
         scheduled_iso: scheduled.toISOString(),
         scheduled_date: scheduledDate,
-        card_sent_at: new Date().toISOString(),
+        card_sent_at: new Date(Math.max(Date.now(), (Date.parse(previousState.current_goal?.card_sent_at) || 0) + 1)).toISOString(),
+        completed: false,
+        calendar_delivery: "pending",
+        calendar_preface: cleaned,
       });
       await appendLedgerEntry(chatId, {
         date: scheduledDate,
         activity: card.activity,
         duration: card.duration,
         completed: null,
-        pivoted: false,
+        pivoted: Boolean(previousState.pending_pivot?.accepted),
         arm,
       });
+      await clearPendingPivot(chatId);
+      await clearPendingAction(chatId);
+      await clearPendingChoices(chatId);
+      const resumed = await readState(chatId);
+      resumed.coaching_paused = false;
+      await writeState(chatId, resumed);
       log("goal_set", { chatId, activity: card.activity, duration: card.duration, day: card.day, time: card.time, arm });
-    } else {
-      console.warn(
-        `Could not resolve scheduled time from card.day="${card.day}" card.time="${card.time}" — reminders skipped for this goal.`,
-      );
     }
 
-    const ics = buildIcs(card);
-    if (ics) {
-      const slug = slugifyActivity(card.activity);
-      const filename = scheduledDate ? `${slug}-${scheduledDate}.ics` : `${slug}.ics`;
-      await ctx.replyWithDocument(new InputFile(ics, filename), {
-        caption: cardCaption(card, cleaned),
-        parse_mode: "Markdown",
-      });
-    } else {
-      // No ICS (unparseable day/time) — send card as text with the CTA.
-      await ctx.reply(
-        (cleaned ? `${cleaned}\n\n` : "") +
-          formatCard(card) +
-          "\n\nAll set. Message me after your activity, or when you're ready for next week.",
-        { parse_mode: "Markdown" },
-      );
-    }
+    const goal = (await readState(chatId)).current_goal;
+    if (!await deliverSavedCalendar(ctx, chatId, goal)) return;
 
     // HPB/OnePA event suggestion (Plan 026) — fires after Week Card delivery.
     // Uses a web-search-capable scout model; silently skipped if unavailable.
@@ -1076,24 +1228,8 @@ async function processUserTextInner(ctx, chatId, userText, llm, model, scoutMode
       log("event_suggestion_sent", { chatId, activity: card.activity, location: card.location });
     }
 
-    // Confidence ruler (behavioural-science refinement) — measures self-
-    // efficacy (Bandura). Fires LAST so the event-scout suggestion lands
-    // while the original commitment is still active; a low score then
-    // re-routes via the pivot machinery (computePivot reuses current_goal).
-    // Skipped if a pivot is already in flight or scheduling failed.
-    const postCardState = await readState(chatId);
-    if (postCardState.current_goal && !postCardState.pending_pivot) {
-      const confKb = new InlineKeyboard()
-        .text("Not so sure", "conf_low")
-        .text("Pretty sure", "conf_mid")
-        .text("Feeling good", "conf_high");
-      await ctx.reply(
-        "One quick check — how sure do you feel about this?\n\nOr just tell me if something feels off.",
-        { reply_markup: confKb },
-      );
-      await setPendingAction(chatId, "await_confidence");
-      log("confidence_prompted", { chatId, activity: card.activity, arm });
-    }
+    // Fit choices live on the plan document. An optional scout response must
+    // not bury the core interaction beneath another confidence questionnaire.
   }
 }
 
@@ -1114,19 +1250,16 @@ async function handleConfidenceResponse(ctx, chatId, score, arm) {
     }
     const pivot = computePivot(goal);
     await setPendingPivot(chatId, {
+      goal_token: goalToken(goal),
       originalGoal: goal.activity,
       originalDuration: goal.duration,
       ...pivot,
     });
     await setPendingAction(chatId, "await_pivot_accept");
     const pivotMsg =
-      `Totally fine 🌿 How about this instead: *${pivot.suggestedAlternative}* — same idea, easier to fit in.\n\n` +
-      `_Why: ${pivot.rationale}_`;
-    const kb = new InlineKeyboard()
-      .text("Yes, let's do that", "pivot_accept")
-      .row()
-      .text("Maybe something else", "pivot_decline");
-    await ctx.reply(pivotMsg, { parse_mode: "Markdown", reply_markup: kb });
+      `Totally fine 🌿 How about this instead: <b>${escapeHtml(pivot.suggestedAlternative)}</b> — same idea, easier to fit in.\n\n` +
+      `<i>Why: ${escapeHtml(pivot.rationale)}</i>`;
+    await ctx.reply(pivotMsg, { parse_mode: "HTML", reply_markup: pivotKeyboard(goal) });
     log("pivot_offered_from_confidence", {
       chatId,
       original: goal.activity,
@@ -1138,8 +1271,10 @@ async function handleConfidenceResponse(ctx, chatId, score, arm) {
 
   // Score >= 6 — clear and ack briefly. Tone matches score band.
   await clearPendingAction(chatId);
-  const ack = score >= 8 ? "Love that energy 🌿" : "Good. I'll check in after.";
-  await ctx.reply(ack);
+  const ack = score >= 8
+    ? "A plan that fits your week 🌿 You can find it or adjust it anytime at /plan."
+    : "Let's keep it manageable 🌿 You can make it easier now or adjust it anytime at /plan.";
+  await ctx.reply(ack, { reply_markup: planKeyboard(state.current_goal) });
 }
 
 // Shared handler for pivot acceptance (used by both text reply and button tap).
@@ -1150,35 +1285,21 @@ async function handlePivotAccepted(ctx, chatId, arm, state) {
     await clearPendingAction(chatId);
     return;
   }
-
-  // Mark original goal as not completed, add new pivot entry to ledger.
-  const originalDate = freshState.current_goal?.scheduled_date;
-  if (originalDate) {
-    await updateLedgerCompletion(chatId, originalDate, false);
+  if (pivot.goal_token !== goalToken(freshState.current_goal)) {
+    await clearPendingAction(chatId);
+    await clearPendingPivot(chatId);
+    await ctx.reply("Your plan has changed. Open /plan for the latest details.");
+    return;
   }
-  const today = new Date();
-  const yyyy = today.getFullYear();
-  const mm = String(today.getMonth() + 1).padStart(2, "0");
-  const dd = String(today.getDate()).padStart(2, "0");
-  await appendLedgerEntry(chatId, {
-    date: `${yyyy}-${mm}-${dd}`,
-    activity: pivot.suggestedAlternative,
-    duration: pivot.altDuration,
-    completed: null,
-    pivoted: true,
-    arm,
-  });
-
-  await clearPendingAction(chatId);
-  await clearPendingPivot(chatId);
+  // Choosing a substitute is not an outcome or a scheduled commitment. Keep
+  // the original until the user confirms a day and time for its replacement.
+  await setPendingPivot(chatId, { ...pivot, accepted: true });
+  await setPendingAction(chatId, "await_pivot_schedule");
   log("pivot_accepted", { chatId, suggested: pivot.suggestedAlternative, arm });
 
-  // Let the LLM continue to Stage 2 for the substitute.
-  // We inject the pivot context via a synthetic user message.
-  await ctx.reply(
-    `Great 🌿 Let's plan *${pivot.suggestedAlternative}* instead.\n\nWhich day works best for you this week?`,
-    { parse_mode: "Markdown" },
-  );
+  const reply = `Let's find a time for ${pivot.suggestedAlternative} 🌿\n\nWhat day and time would fit? Your original plan stays saved until you confirm. You can type ‘cancel’ to keep it.`;
+  await appendExchange(chatId, "Yes, I'd like the smaller option.", reply);
+  await ctx.reply(reply);
 }
 
 // Wire all command, callback, and message handlers onto a freshly-created Bot.
@@ -1187,6 +1308,8 @@ async function handlePivotAccepted(ctx, chatId, arm, state) {
 export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyModel, toolMode, reportNarrativeOn, retrievalOn) {
   // Per-request feature flags bundled once and threaded into processUserText.
   const features = { reportNarrative: !!reportNarrativeOn, retrieval: !!retrievalOn };
+  const stateCommand = (name, handler) => bot.command(name, ctx => withChatLock(ctx.chat.id, () => handler(ctx)));
+  const stateCallback = (name, handler) => bot.callbackQuery(name, ctx => withChatLock(ctx.chat.id, () => handler(ctx)));
   bot.use(async (ctx, next) => {
     if (!allowList) return next();
     const id = String(ctx.from?.id ?? "");
@@ -1197,17 +1320,118 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     return next();
   });
 
-  bot.command("start", async (ctx) => {
-    await ensureChat(ctx.chat.id);
-    await ctx.reply(START_MESSAGE);
+  // Commands normally bypass processUserText. Acute content accompanying a
+  // command must still route to support rather than opening or resetting a plan.
+  bot.use(async (ctx, next) => {
+    const text = ctx.message?.text;
+    if (text?.startsWith("/") && (crisisTriggers(text) || medicalEmergency(text))) {
+      await processUserText(ctx, ctx.chat.id, text, llm, model, scoutModel, safetyModel, toolMode, features);
+      return;
+    }
+    return next();
   });
 
-  bot.command("reset", async (ctx) => {
+  bot.command("start", async (ctx) => {
+    await ensureChat(ctx.chat.id);
+    const state = await readState(ctx.chat.id);
+    await ctx.reply(START_MESSAGE, { reply_markup: START_MENU(Boolean(state.current_goal)) });
+  });
+
+  bot.command("plan", async (ctx) => {
+    await ensureChat(ctx.chat.id);
+    await showCurrentPlan(ctx, ctx.chat.id);
+  });
+
+  bot.callbackQuery("plan_view", async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await ensureChat(ctx.chat.id);
+    await showCurrentPlan(ctx, ctx.chat.id);
+  });
+
+  bot.callbackQuery("plan_start", async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const chatId = ctx.chat.id;
+    await withChatLock(chatId, async () => {
+      await ensureChat(chatId);
+      const state = await readState(chatId);
+      if (state.coaching_paused) {
+        state.coaching_paused = false;
+        await writeState(chatId, state);
+      }
+      if (state.current_goal && !state.current_goal.completed && Date.parse(state.current_goal.scheduled_iso) > Date.now()) {
+        await showCurrentPlan(ctx, chatId);
+        return;
+      }
+      await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+      await clearPendingAction(chatId);
+      await clearPendingPivot(chatId);
+      const profile = await readUserProfile(chatId);
+      if (!profile.name || !profile.location || !profile.interests.length || !profile.motivation) {
+        // Re-open the missing setup step; a start tap is never profile data.
+        const prompt = !profile.name ? "What should I call you?"
+          : !profile.location ? "Which neighbourhood in Singapore are you in?"
+          : !profile.interests.length ? "What kinds of activities interest you?"
+          : "What would you like movement to help with? You can skip this.";
+        const labels = !profile.name || !profile.location ? []
+          : !profile.interests.length ? ACTIVITY_CHOICES : MOTIVATION_CHOICES;
+        if (labels.length) await replyWithChoices(ctx, chatId, prompt, labels);
+        else await ctx.reply(prompt);
+        await appendExchange(chatId, "[Plan my week]", prompt);
+        return;
+      }
+      await processUserTextInner(ctx, chatId, "I'd like to plan one small activity for this week.", llm, model, scoutModel, safetyModel, toolMode, features);
+    });
+  });
+
+  bot.callbackQuery(/^plan:([^:]+):(time|easier|done|calendar)$/, async (ctx) => {
+    const [, token, action] = ctx.match;
+    const chatId = ctx.chat.id;
+    await withChatLock(chatId, async () => {
+      const state = await readState(chatId);
+      const goal = state.current_goal;
+      if (!goal || goalToken(goal) !== token || goal.completed) {
+        await ctx.answerCallbackQuery({ text: "This plan has changed. Open /plan for the latest.", show_alert: false });
+        return;
+      }
+      if (action === "calendar") {
+        if (goal.calendar_delivery === "sent") {
+          await ctx.answerCallbackQuery({ text: "Calendar already sent. Open the file above to import it." });
+          return;
+        }
+        await ctx.answerCallbackQuery();
+        await deliverSavedCalendar(ctx, chatId, goal);
+        return;
+      }
+      if (action === "done" && !(Date.parse(goal.scheduled_iso) <= Date.now())) {
+        await ctx.answerCallbackQuery({ text: "This activity is still ahead. You can update it at /plan.", show_alert: false });
+        return;
+      }
+      await ctx.answerCallbackQuery();
+      await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+      await touchUserMessage(chatId);
+      await clearPendingChoices(chatId);
+      const profile = await readUserProfile(chatId);
+      const arm = profile.ablationArm || assignArm(chatId);
+      if (action === "done") {
+        await recordGoalCompleted(ctx, chatId, goal, arm, "I did my planned activity.", "plan_button");
+      } else if (action === "easier") {
+        await handleConfidenceResponse(ctx, chatId, 3, arm);
+      } else {
+        await clearPendingPivot(chatId);
+        await setPendingAction(chatId, "await_plan_time");
+        const reply = "What day and time would fit better? For example, ‘Thursday at 7:30pm’. I'll keep the activity and place.\n\nYour original plan stays saved until the new time is confirmed. Type ‘cancel’ to keep it.";
+        await appendExchange(chatId, "Change the time of my saved plan.", reply);
+        await ctx.reply(reply);
+      }
+    });
+  });
+
+  stateCommand("reset", async (ctx) => {
     await reset(ctx.chat.id);
     await ctx.reply("All cleared 🌱 Say hi whenever you'd like to start fresh.");
   });
 
-  bot.command("profile", async (ctx) => {
+  stateCommand("profile", async (ctx) => {
     await ensureChat(ctx.chat.id);
     await clearPendingAction(ctx.chat.id);
     const profile = await readUserProfile(ctx.chat.id);
@@ -1264,7 +1488,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     );
   });
 
-  bot.command("interests", async (ctx) => {
+  stateCommand("interests", async (ctx) => {
     await ensureChat(ctx.chat.id);
     await setPendingAction(ctx.chat.id, "edit_interests");
     const profile = await readUserProfile(ctx.chat.id);
@@ -1276,28 +1500,28 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
   });
 
   // Auto-report preference callbacks (Plan 022).
-  bot.callbackQuery("arpt_off", async (ctx) => {
+  stateCallback("arpt_off", async (ctx) => {
     await setReportSchedule(ctx.chat.id, { mode: "off" });
     await ctx.editMessageText("Auto-report turned off 🌿 You can still run /report any time.");
     await ctx.answerCallbackQuery();
     log("report_schedule_set", { chatId: ctx.chat.id, mode: "off" });
   });
 
-  bot.callbackQuery("arpt_monthly", async (ctx) => {
+  stateCallback("arpt_monthly", async (ctx) => {
     await setReportSchedule(ctx.chat.id, { mode: "monthly" });
     await ctx.editMessageText("Got it 🌿 I'll send your report on the 1st of every month.");
     await ctx.answerCallbackQuery();
     log("report_schedule_set", { chatId: ctx.chat.id, mode: "monthly" });
   });
 
-  bot.callbackQuery("arpt_quarterly", async (ctx) => {
+  stateCallback("arpt_quarterly", async (ctx) => {
     await setReportSchedule(ctx.chat.id, { mode: "quarterly" });
     await ctx.editMessageText("Got it 🌿 I'll send your report each January, April, July, and October.");
     await ctx.answerCallbackQuery();
     log("report_schedule_set", { chatId: ctx.chat.id, mode: "quarterly" });
   });
 
-  bot.callbackQuery("arpt_appointment", async (ctx) => {
+  stateCallback("arpt_appointment", async (ctx) => {
     await setPendingAction(ctx.chat.id, "set_appointment_date");
     await ctx.editMessageText(
       "When's your next GP appointment? Send me the date — e.g. *15 June* or *2026-06-15*.",
@@ -1306,13 +1530,13 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     await ctx.answerCallbackQuery();
   });
 
-  bot.callbackQuery("edit_name", async (ctx) => {
+  stateCallback("edit_name", async (ctx) => {
     await setPendingAction(ctx.chat.id, "edit_name");
     await ctx.editMessageText("Send me your new name.");
     await ctx.answerCallbackQuery();
   });
 
-  bot.callbackQuery("edit_location", async (ctx) => {
+  stateCallback("edit_location", async (ctx) => {
     await setPendingAction(ctx.chat.id, "edit_location");
     await ctx.editMessageText(
       "Which neighbourhood are you in? (e.g. Tampines, Clementi, Pasir Ris)",
@@ -1320,7 +1544,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     await ctx.answerCallbackQuery();
   });
 
-  bot.callbackQuery("edit_interests", async (ctx) => {
+  stateCallback("edit_interests", async (ctx) => {
     await setPendingAction(ctx.chat.id, "edit_interests");
     await ctx.editMessageText(
       "Send a comma-separated list of activities you're into — e.g. Walking, Yoga, Cycling.",
@@ -1328,45 +1552,63 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     await ctx.answerCallbackQuery();
   });
 
-  bot.callbackQuery("profile_done", async (ctx) => {
+  stateCallback("profile_done", async (ctx) => {
     await clearPendingAction(ctx.chat.id);
     await ctx.editMessageText("All saved 🌿");
     await ctx.answerCallbackQuery();
   });
 
-  // Pivot accept/decline button taps. (Plan 017)
-  bot.callbackQuery("pivot_accept", async (ctx) => {
+  bot.callbackQuery(/^pivot:([^:]+):(accept|decline)$/, async (ctx) => {
+    const [, token, action] = ctx.match;
     const chatId = ctx.chat.id;
-    const profile = await readUserProfile(chatId);
-    const arm = profile.ablationArm || assignArm(chatId);
-    const state = await readState(chatId);
-    await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
-    await ctx.answerCallbackQuery();
-    await handlePivotAccepted(ctx, chatId, arm, state);
+    await withChatLock(chatId, async () => {
+      const state = await readState(chatId);
+      if (!state.current_goal || state.current_goal.completed || goalToken(state.current_goal) !== token || state.pending_pivot?.goal_token !== token || state.pending_action !== "await_pivot_accept") {
+        await ctx.answerCallbackQuery({ text: "This option has changed. Open /plan for the latest.", show_alert: false });
+        return;
+      }
+      await ctx.answerCallbackQuery();
+      await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+      await touchUserMessage(chatId);
+      if (action === "accept") {
+        const profile = await readUserProfile(chatId);
+        await handlePivotAccepted(ctx, chatId, profile.ablationArm || assignArm(chatId), state);
+      } else {
+        await clearPendingAction(chatId);
+        await clearPendingPivot(chatId);
+        await ctx.reply("Your original plan is still saved 🌿 You can adjust it anytime at /plan, or tell me if you'd prefer something different.");
+      }
+    });
   });
 
-  bot.callbackQuery("pivot_decline", async (ctx) => {
-    const chatId = ctx.chat.id;
-    await clearPendingAction(chatId);
-    await clearPendingPivot(chatId);
-    await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
-    await ctx.answerCallbackQuery();
-    await ctx.reply("No worries 🌿 Let's find something that fits better.");
-    // Trigger a fresh Stage 1 by treating this as a new message.
-    await processUserText(ctx, chatId, "Let's try something else", llm, model, scoutModel, safetyModel, toolMode, features);
+  bot.callbackQuery(/^pivot_(accept|decline)$/, async (ctx) => {
+    await ctx.answerCallbackQuery({ text: "Open /plan to adjust your current plan.", show_alert: false });
   });
 
   // Confidence-ruler button taps (behavioural-science refinement).
   // Low → 3, Mid → 6, High → 9. Score < 6 routes into the pivot machinery
   // via handleConfidenceResponse.
-  bot.callbackQuery(/^conf_(low|mid|high)$/, async (ctx) => {
-    const score = { low: 3, mid: 6, high: 9 }[ctx.match[1]];
+  bot.callbackQuery(/^conf:([^:]+):(low|mid|high)$/, async (ctx) => {
+    const [, token, band] = ctx.match;
     const chatId = ctx.chat.id;
-    const profile = await readUserProfile(chatId);
-    const arm = profile.ablationArm || assignArm(chatId);
-    await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
-    await ctx.answerCallbackQuery();
-    await handleConfidenceResponse(ctx, chatId, score, arm);
+    await withChatLock(chatId, async () => {
+      const state = await readState(chatId);
+      if (!state.current_goal || goalToken(state.current_goal) !== token || state.current_goal.completed || state.pending_action !== "await_confidence") {
+        await ctx.answerCallbackQuery({ text: "This choice has changed. Open /plan for the latest.", show_alert: false });
+        return;
+      }
+      const profile = await readUserProfile(chatId);
+      const arm = profile.ablationArm || assignArm(chatId);
+      await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+      await ctx.answerCallbackQuery();
+      await touchUserMessage(chatId);
+      await handleConfidenceResponse(ctx, chatId, { low: 3, mid: 6, high: 9 }[band], arm);
+    });
+  });
+
+  // Unversioned buttons sent before DT37 cannot safely identify a goal.
+  bot.callbackQuery(/^conf_(low|mid|high)$/, async (ctx) => {
+    await ctx.answerCallbackQuery({ text: "Open /plan to adjust your current plan.", show_alert: false });
   });
 
   bot.on("message:text", async (ctx) => {
@@ -1374,7 +1616,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
   });
 
   // Inline-keyboard quick-reply taps. (Plan 013 / DT16)
-  bot.callbackQuery(/^pick:(\d+):(\d+)$/, async (ctx) => {
+  stateCallback(/^pick:(\d+):(\d+)$/, async (ctx) => {
     const turn = parseInt(ctx.match[1], 10);
     const index = parseInt(ctx.match[2], 10);
     const chatId = ctx.chat.id;
@@ -1386,7 +1628,7 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
     await ctx.answerCallbackQuery();
     await ctx.reply(`✓ ${choice}`);
-    await processUserText(ctx, chatId, choice, llm, model, scoutModel, safetyModel, toolMode, features);
+    await processUserTextInner(ctx, chatId, choice, llm, model, scoutModel, safetyModel, toolMode, features);
   });
 
   bot.catch((err) => console.error("Bot error:", err));

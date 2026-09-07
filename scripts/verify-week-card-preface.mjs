@@ -77,7 +77,7 @@ const ctx = {
   },
   async replyWithChatAction() {},
   async replyWithDocument(file, opts = {}) {
-    sent.push({ type: "document", filename: file?.filename, caption: opts.caption ?? "" });
+    sent.push({ type: "document", filename: file?.filename, caption: opts.caption ?? "", keyboard: opts.reply_markup?.inline_keyboard });
   },
 };
 
@@ -89,8 +89,11 @@ try {
 
   const doc = sent.find((m) => m.type === "document");
   check("Week Card sent as document", Boolean(doc), true);
-  check("document caption includes visible coping preface", doc?.caption.includes(visiblePreface), true);
-  check("document caption includes card details", doc?.caption.includes("*Activity:* home stretching"), true);
+  const visibleText = sent.map((m) => m.caption || m.text).join("\n");
+  check("coping preface remains visible in caption or overflow", visibleText.includes(visiblePreface.replace(/'/g, "&#39;")), true);
+  check("document caption includes card details", doc?.caption.includes("<b>home stretching</b>"), true);
+  check("no extra confidence question follows the card", sent.at(-1)?.type, "document");
+  check("fit choices are attached to the calendar itself", doc?.keyboard?.length, 3);
   const state = await readState(chatId);
   check("confidence prompt state set", state.pending_action, "await_confidence");
   check("typed replies clear stale quick-reply choices", state.pending_choices, []);

@@ -9,11 +9,12 @@
 const TICK_MS = 15 * 60 * 1000;            // 15 min
 const PRE_OFFSET_MS = 60 * 60 * 1000;       // 1 hour before
 const POST_OFFSET_MS = 60 * 60 * 1000;      // 1 hour after
+const CONFIDENCE_QUIET_MS = 30 * 60 * 1000; // retire an unanswered optional fit check
 const NUDGE_MIN_QUIET_MS = 7 * 24 * 60 * 60 * 1000;   // user quiet ≥ 7d
 const NUDGE_COOLDOWN_MS = 6 * 24 * 60 * 60 * 1000;    // last nudge ≥ 6d ago
 const NUDGE_DAY = 1;                        // Monday (0 = Sunday)
-const NUDGE_HOUR_START = 8;                 // 08:00 local
-const NUDGE_HOUR_END = 12;                  // < 12:00 local
+const NUDGE_HOUR_START = 8;                 // 08:00 Singapore time
+const NUDGE_HOUR_END = 12;                  // < 12:00 Singapore time
 
 import { InputFile } from "grammy";
 import { buildReport } from "./report.js";
@@ -26,14 +27,17 @@ import {
   markWeeklyNudgeSent,
   markAutoReportSent,
   setPendingAction,
+  clearPendingAction,
   getLedgerEntries,
   getLedgerSummary,
   readRunningCache,
   writeRunningCache,
 } from "./chatStore.js";
-import { decideWeeklyNudge, chooseNudgeOpening, composeNudge, MAX_UNANSWERED, isPublicHoliday, getWeather } from "./weeklyPlanner.js";
+import { decideWeeklyNudge, chooseNudgeOpening, composeNudge, MAX_UNANSWERED, SG_PUBLIC_HOLIDAYS, getWeather } from "./weeklyPlanner.js";
 import { consolidateMemory, consolidateArchives } from "./memoryAgent.js";
 import { maybeReportNarrative } from "./reportNarrative.js";
+import { sgtDateParts, sgtDateStamp } from "./singaporeTime.js";
+import { withChatLock } from "./chatLock.js";
 
 // Memory agent (Plan 038/040): consolidate a chat's log into durable USER.md
 // Notes at most ~once a day per chat.
@@ -46,7 +50,7 @@ const SCRAPE_DAY = 0;          // Sunday
 const SCRAPE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 async function maybeScrapeRunningEvents(now) {
-  if (now.getDay() !== SCRAPE_DAY) return;
+  if (sgtDateParts(now).weekday !== SCRAPE_DAY) return;
   try {
     const cached = await readRunningCache();
     if (cached?.scrapedAt) {
@@ -65,19 +69,40 @@ async function maybeScrapeRunningEvents(now) {
 const QUARTERLY_MONTHS = new Set([0, 3, 6, 9]); // Jan, Apr, Jul, Oct
 
 function currentQuarterKey(date) {
-  return `${date.getFullYear()}-Q${Math.floor(date.getMonth() / 3) + 1}`;
+  const { year, month } = sgtDateParts(date);
+  return `${year}-Q${Math.floor((month - 1) / 3) + 1}`;
 }
 
 function sameMonth(a, b) {
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth();
+  const left = sgtDateParts(a);
+  const right = sgtDateParts(b);
+  return left.year === right.year && left.month === right.month;
 }
 
-// ISO date string YYYY-MM-DD for a Date in local time.
-function localDateStr(d) {
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
+function sameGoal(left, right) {
+  return Boolean(left && right) && [
+    "card_sent_at", "scheduled_iso", "scheduled_date", "activity", "location", "duration", "day", "time",
+  ].every((key) => left[key] === right[key]);
+}
+
+async function reminderState(chatId, goal, key, { requireIdle = false } = {}) {
+  const latest = await readState(chatId);
+  if (latest.coaching_paused) return null;
+  if (!sameGoal(latest.current_goal, goal) || latest.current_goal.completed || latest.reminders_sent?.[key]) return null;
+  if (requireIdle && latest.pending_action) return null;
+  return latest;
+}
+
+// Called only for a due post-checkin while the shared chat lock is held. The
+// optional confidence prompt cannot hold a completed activity's check-in open
+// indefinitely, but recent engagement and every other pending flow stay intact.
+async function maybeExpireConfidence(chatId, goal, key, now) {
+  const latest = await reminderState(chatId, goal, key);
+  if (latest?.pending_action !== "await_confidence") return;
+  const lastEngagement = Date.parse(latest.last_user_message_at || latest.current_goal.card_sent_at);
+  if (!Number.isFinite(lastEngagement) || now.getTime() - lastEngagement < CONFIDENCE_QUIET_MS) return;
+  await clearPendingAction(chatId);
+  log("confidence_prompt_expired", { chatId, scheduled: goal.scheduled_date });
 }
 
 function log(event, data = {}) {
@@ -104,17 +129,18 @@ export function startScheduler(bot, llm, model, plannerOn, memoryOn, reportNarra
   );
 }
 
-export async function tick(bot, llm, model, plannerOn, memoryOn, reportNarrativeOn) {
+export async function tick(bot, llm, model, plannerOn, memoryOn, reportNarrativeOn, now = new Date()) {
   const planner = { llm, model, plannerOn: !!plannerOn };
   const mem = { llm, model, on: !!memoryOn };
   const report = { llm, model, on: !!reportNarrativeOn };
-  const now = new Date();
   await maybeScrapeRunningEvents(now);
   const chatIds = await listChats();
   log("tick", { chatCount: chatIds.length });
   for (const chatId of chatIds) {
     try {
-      await processChat(bot, chatId, now, planner, mem, report);
+      // Share the conversation/callback lock. A reply or edit must finish before
+      // a scheduler message claims the next reply, and overlapping ticks dedup.
+      await withChatLock(chatId, () => processChat(bot, chatId, now, planner, mem, report));
     } catch (err) {
       log("tick_error", { chatId, error: err.message });
       console.error(`Scheduler error for chat ${chatId}:`, err);
@@ -127,10 +153,13 @@ async function processChat(bot, chatId, now, planner = { plannerOn: false }, mem
     readState(chatId),
     readUserProfile(chatId),
   ]);
+  // Acute support pauses coaching until the user explicitly starts planning
+  // again. Clearing a pending question must not trigger unsolicited outreach.
+  if (state.coaching_paused) return;
   const arm = profile.ablationArm || "unknown";
   const goal = state.current_goal;
 
-  if (goal && goal.scheduled_iso) {
+  if (goal && goal.scheduled_iso && !goal.completed) {
     const scheduledMs = Date.parse(goal.scheduled_iso);
     if (!Number.isNaN(scheduledMs)) {
       await maybeFirePre(bot, chatId, state, goal, scheduledMs, now, arm);
@@ -138,7 +167,9 @@ async function processChat(bot, chatId, now, planner = { plannerOn: false }, mem
     }
   }
 
-  await maybeFireWeeklyNudge(bot, chatId, state, now, arm, profile, planner);
+  // Post-checkin may have just claimed pending_action. Do not invite a second
+  // conversation using the snapshot from the beginning of this tick.
+  await maybeFireWeeklyNudge(bot, chatId, await readState(chatId), now, arm, profile, planner);
   await maybeFireAutoReport(bot, chatId, profile, state, now, report);
   await maybeConsolidateMemory(chatId, state, now, mem);
 }
@@ -166,17 +197,18 @@ async function maybeFirePre(bot, chatId, state, goal, scheduledMs, now, arm) {
   // Arm C: no proactive nudges
   if (arm === "C") return;
   const key = `pre_${goal.scheduled_date}`;
-  if (state.reminders_sent[key]) return;
+  if (state.reminders_sent?.[key]) return;
   const triggerAt = scheduledMs - PRE_OFFSET_MS;
   // Fire window: from T-60min up to T (so we don't remind after the activity).
   if (now.getTime() < triggerAt || now.getTime() >= scheduledMs) return;
+  if (!(await reminderState(chatId, goal, key))) return;
 
   await bot.api.sendMessage(
     chatId,
     `Heads up — your *${goal.activity}* is in about an hour 🌿 Have a great session.`,
     { parse_mode: "Markdown" },
   );
-  await markReminderSent(chatId, key);
+  if (await reminderState(chatId, goal, key)) await markReminderSent(chatId, key);
   log("reminder_pre", { chatId, activity: goal.activity, scheduled: goal.scheduled_date, arm });
 }
 
@@ -184,18 +216,26 @@ async function maybeFirePost(bot, chatId, state, goal, scheduledMs, now, arm) {
   // Arm C: no proactive nudges
   if (arm === "C") return;
   const key = `post_${goal.scheduled_date}`;
-  if (state.reminders_sent[key]) return;
+  if (state.reminders_sent?.[key]) return;
   const triggerAt = scheduledMs + POST_OFFSET_MS;
   if (now.getTime() < triggerAt) return;
+  await maybeExpireConfidence(chatId, goal, key, now);
+  if (!(await reminderState(chatId, goal, key, { requireIdle: true }))) return;
+  const scheduledDate = sgtDateStamp(new Date(scheduledMs));
+  const when = sgtDateStamp(now) === scheduledDate ? "today" : `on ${scheduledDate}`;
 
   await bot.api.sendMessage(
     chatId,
-    `Hi! Did you do your *${goal.activity}* today? No pressure either way — happy to plan the next one whenever 🌿`,
+    `Hi! Did you do your *${goal.activity}* ${when}? No pressure either way — happy to plan the next one whenever 🌿`,
     { parse_mode: "Markdown" },
   );
-  await markReminderSent(chatId, key);
-  // Signal app.js to intercept the next reply as a completion signal
-  await setPendingAction(chatId, "await_checkin");
+  // Recheck after the send too: the process-local lock cannot coordinate a
+  // second Worker isolate. Never attach an old reminder to a replacement goal.
+  const latest = await reminderState(chatId, goal, key);
+  if (latest) {
+    await markReminderSent(chatId, key);
+    if (!latest.pending_action) await setPendingAction(chatId, "await_checkin");
+  }
   log("reminder_post", { chatId, activity: goal.activity, arm });
 }
 
@@ -207,25 +247,26 @@ async function maybeFireAutoReport(bot, chatId, profile, state, now, report = { 
 
   // Backward-compat: honour the old field if the new one hasn't been written yet.
   const lastSentRaw = state.last_auto_report_at || state.last_quarterly_report_at || null;
-  const lastSent = lastSentRaw ? new Date(lastSentRaw) : null;
+  const lastSent = lastSentRaw && Number.isFinite(Date.parse(lastSentRaw)) ? new Date(lastSentRaw) : null;
 
   let shouldFire = false;
+  const sgtNow = sgtDateParts(now);
 
   if (mode === "quarterly") {
-    if (!QUARTERLY_MONTHS.has(now.getMonth())) return;
-    if (now.getDate() !== 1) return;
+    if (!QUARTERLY_MONTHS.has(sgtNow.month - 1)) return;
+    if (sgtNow.day !== 1) return;
     shouldFire = !lastSent || currentQuarterKey(lastSent) !== currentQuarterKey(now);
   } else if (mode === "monthly") {
-    if (now.getDate() !== 1) return;
+    if (sgtNow.day !== 1) return;
     shouldFire = !lastSent || !sameMonth(lastSent, now);
   } else if (mode === "appointment") {
     if (!schedule.appointment_iso) return;
     const appt = new Date(schedule.appointment_iso);
     if (isNaN(appt.getTime())) return;
     // Fire on the day 2 days before the appointment.
-    const triggerDay = localDateStr(new Date(appt.getTime() - 2 * 24 * 60 * 60 * 1000));
-    if (localDateStr(now) !== triggerDay) return;
-    shouldFire = !lastSent || lastSent.getTime() < appt.getTime() - 2 * 24 * 60 * 60 * 1000;
+    const triggerDay = sgtDateStamp(new Date(appt.getTime() - 2 * 24 * 60 * 60 * 1000));
+    if (sgtDateStamp(now) !== triggerDay) return;
+    shouldFire = !lastSent || sgtDateStamp(lastSent) < triggerDay;
   }
 
   if (!shouldFire) return;
@@ -235,8 +276,8 @@ async function maybeFireAutoReport(bot, chatId, profile, state, now, report = { 
 
   try {
     const pdfBytes = await buildReport(profile, entries);
-    const mm = String(now.getMonth() + 1).padStart(2, "0");
-    const filename = `stride-report-${now.getFullYear()}-${mm}.pdf`;
+    const mm = String(sgtNow.month).padStart(2, "0");
+    const filename = `stride-report-${sgtNow.year}-${mm}.pdf`;
     const caption = mode === "appointment"
       ? "Here's your Behavioral Activity Report 🌿 Good luck at your check-in!"
       : "Your Behavioral Activity Report 🌿 Handy for your next Healthier SG check-in.";
@@ -253,46 +294,56 @@ async function maybeFireAutoReport(bot, chatId, profile, state, now, report = { 
   }
 }
 
-async function maybeFireWeeklyNudge(bot, chatId, state, now, arm, profile, planner = { plannerOn: false }) {
-  // Arm C: no proactive nudges
-  if (arm === "C") return;
-  if (now.getDay() !== NUDGE_DAY) return;
-  const hour = now.getHours();
-  if (hour < NUDGE_HOUR_START || hour >= NUDGE_HOUR_END) return;
-
-  // Proactive planner path (Plan 038) — reasons over history + nudge fatigue to
-  // decide whether/what to send. Gated by WEEKLY_PLANNER; legacy path otherwise.
+function weeklyNudgeDecision(state, now, planner) {
+  if (state.coaching_paused) return { send: false, reason: "coaching_paused" };
+  if (state.pending_action) return { send: false, reason: "active_interaction" };
+  const { weekday, hour } = sgtDateParts(now);
+  if (weekday !== NUDGE_DAY || hour < NUDGE_HOUR_START || hour >= NUDGE_HOUR_END) {
+    return { send: false, reason: "outside_sgt_window" };
+  }
   if (planner.plannerOn) {
-    const decision = decideWeeklyNudge({
+    return decideWeeklyNudge({
       state,
       now,
       quietMs: NUDGE_MIN_QUIET_MS,
       cooldownMs: NUDGE_COOLDOWN_MS,
       maxUnanswered: MAX_UNANSWERED,
-      holiday: isPublicHoliday(now), // Plan 045
+      holiday: SG_PUBLIC_HOLIDAYS.has(sgtDateStamp(now)), // Plan 045, explicit SGT
     });
-    if (!decision.send) {
+  }
+  const lastMsg = state.last_user_message_at ? Date.parse(state.last_user_message_at) : null;
+  if (!lastMsg || now.getTime() - lastMsg < NUDGE_MIN_QUIET_MS) return { send: false, reason: "recently_active" };
+  const lastNudge = state.last_weekly_nudge_at ? Date.parse(state.last_weekly_nudge_at) : null;
+  if (lastNudge && now.getTime() - lastNudge < NUDGE_COOLDOWN_MS) return { send: false, reason: "cooldown" };
+  return { send: true, reason: "due" };
+}
+
+async function maybeFireWeeklyNudge(bot, chatId, state, now, arm, profile, planner = { plannerOn: false }) {
+  // Arm C: no proactive nudges
+  if (arm === "C") return;
+  const decision = weeklyNudgeDecision(state, now, planner);
+  if (!decision.send) {
+    if (planner.plannerOn && !["outside_sgt_window", "active_interaction"].includes(decision.reason)) {
       log("weekly_nudge_skipped", { chatId, reason: decision.reason, arm });
-      return;
     }
+    return;
+  }
+
+  // Proactive planner path (Plan 038) — reasons over history + nudge fatigue to
+  // decide whether/what to send. Gated by WEEKLY_PLANNER; legacy path otherwise.
+  if (planner.plannerOn) {
     const summary = await getLedgerSummary(chatId, 28);
     const weather = await getWeather().catch(() => null); // Plan 045 — best-effort
     const { intent, message: fallback } = chooseNudgeOpening({ profile, summary, weather });
     const message = await composeNudge(planner.llm, planner.model, { intent, summary, profile }, fallback);
+    if (!weeklyNudgeDecision(await readState(chatId), now, planner).send) return;
     await bot.api.sendMessage(chatId, message);
     await markWeeklyNudgeSent(chatId);
     log("reminder_weekly", { chatId, arm, planner: true, intent, reason: decision.reason });
     return;
   }
 
-  // Legacy static nudge (unchanged).
-  const lastMsg = state.last_user_message_at ? Date.parse(state.last_user_message_at) : null;
-  if (!lastMsg) return;
-  if (now.getTime() - lastMsg < NUDGE_MIN_QUIET_MS) return;
-
-  const lastNudge = state.last_weekly_nudge_at ? Date.parse(state.last_weekly_nudge_at) : null;
-  if (lastNudge && now.getTime() - lastNudge < NUDGE_COOLDOWN_MS) return;
-
+  if (!weeklyNudgeDecision(await readState(chatId), now, planner).send) return;
   await bot.api.sendMessage(
     chatId,
     "Morning 🌿 Ready to plan this week's movement? Say hi when you have 5 min.",
