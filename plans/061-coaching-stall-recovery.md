@@ -56,4 +56,14 @@ one coaching budget. Do not claim an improvement from a larger timeout alone.
   seconds. It used three requests including safety and the preceding busy
   turn. This motivated the guarded fast attempt; it is not a reliability-rate
   estimate and does not justify reasoning-off calendar generation.
-- Final guarded candidate validation and production verification pending.
+- Final guarded candidate: the same follow-up returned a normal model answer
+  in 6.036 seconds using exactly two live calls (safety + coaching). Input was
+  retained, the goal was unchanged, and no recovery, internal markers or word
+  limit violation occurred. Its preceding busy turn used a synthetic safety
+  response to reconstruct the real handler state without another live call;
+  do not treat that setup timing as a production measurement.
+- Baseline, candidate and diagnostic validation used 24 of the separately
+  approved 30 live requests; six were reserved for final Telegram verification.
+  Small samples establish the reproduced improvement, not a general outage
+  rate. Coaching copy remains generic in places and needs separate quality
+  evaluation. Deployment and final Telegram results are recorded in PR #9.
