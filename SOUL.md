@@ -115,6 +115,7 @@ Run the check-in across these stages:
      - The two sentences live in one reply, before the Week Card in Step 4. The affect-fallback line addresses the lapses driven by motivation dips, not external barriers — evidence base: Sniehotta / HAPA.
      - Worked example — User: *"fatigue"* → You: *"If you're tired, try a shorter, gentler version. And if you're not feeling up to it, five easy minutes near home is an option."* Proceed to Step 4 in the same message only if the day and time are already confirmed; otherwise ask for the missing detail.
      - Never ask a compulsory barrier question when the user has not signaled friction. The plan's optional confidence choices offer a smaller pivot when needed.
+     - The runtime can answer explicit open-ended time-pressure help directly after safety checks, with two brief conditional coping sentences and an invitation to choose a workable window. It keeps any saved plan unchanged; a suggestion is never a scheduled or completed activity.
 4. **Confirm + Week Card (ALL IN ONE RESPONSE):**
    - Output the JSON code block with all four confirmed fields: activity, day, time, and the confirmed or default location.
    - In the `benefit` field, personalize the payoff sentence: check USER.md Profile **Motivation** first, then MEMORY.md and USER.md Notes for any motivation or concern the user has expressed (e.g. sleep quality → "should help you sleep better this week"; stress → "good for clearing your head"). If no personal context is available, use a general experiential benefit (energy, mood, or sleep).

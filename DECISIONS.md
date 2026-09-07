@@ -1107,3 +1107,42 @@ identical frozen prompts but different provider/cache/load conditions, so this
 is a candidate selection, not a production speed guarantee. `wrangler.toml`
 opts into low/latency; generic defaults stay low/default for other models.
 Safety settings are unchanged. Roll back with `COACH_PROVIDER_SORT=default`.
+
+---
+
+### DT43: Recover safely from coaching stalls without losing the turn (Plan 061)
+
+**Context:** After Plan 060 reached production, a traced coaching call exhausted
+the 25-second deadline. Separate live synthetic validation reproduced a
+reasoning-only response: all 4,096 generated tokens were reasoning, with no
+visible answer. Exception and unusable-response exits also omitted the user's
+input from conversation memory. Repeating an unusable completion could start a
+second independent 25-second budget.
+
+**Decision:** Keep safety checks intact and preserve successful coaching replies.
+Use one overall coaching budget, safe deterministic continuation when the model
+cannot answer, and persist the failed turn with the response actually shown.
+Recovery cannot create a commitment or guess missing plan details. Retain
+content-free terminal error codes for production diagnosis. Verify stalled,
+empty, malformed and successful model paths before release. Record live timing
+and quality evidence separately from deterministic tests.
+
+For explicit open-ended time-pressure help, use a short deterministic coping
+response after safety checks. Keep the saved plan unchanged and expose its
+existing adjustment controls. Exclude concrete scheduling instructions, health
+questions, refusals and active editing flows. This removes the coaching call
+from the reproduced busy-help path instead of merely extending its timeout.
+
+---
+
+### DT44: Report missing outcome responses as unknown (Plan 062)
+
+**Context:** Report calculations treated legacy missing completion fields as
+decided outcomes, and weekly labels called unanswered goals “not completed.”
+The narrative fallback also converted an absent completion rate to zero.
+
+**Decision:** Restrict completion rates to explicit true/false responses and
+label unanswered or mixed-response weeks accurately. An absence of responses
+must remain unknown in both report statistics and narrative copy. This corrects
+report interpretation; stable goal identity and supersession remain separate
+planned work.

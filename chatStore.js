@@ -482,9 +482,9 @@ export async function getLedgerSummary(chatId, lastNDays = 28) {
   if (!window.length) return null;
 
   // Completion rate over entries with known outcomes
-  const decided = window.filter((e) => e.completed !== null);
+  const decided = window.filter((e) => typeof e.completed === "boolean");
   const completionRate = decided.length
-    ? Math.round((decided.filter((e) => e.completed).length / decided.length) * 100) / 100
+    ? Math.round((decided.filter((e) => e.completed === true).length / decided.length) * 100) / 100
     : null;
 
   // Streak: consecutive 7-day weeks (from most recent) with ≥1 completion

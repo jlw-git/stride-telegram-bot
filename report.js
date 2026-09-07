@@ -5,6 +5,7 @@
 // We track a cursor `cy` starting near the top and decrementing as we draw.
 
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
+import { computeReportStats } from "./reportNarrative.js";
 
 // Palette
 const GREEN = rgb(0.357, 0.557, 0.420);   // #5B8E6B — Stride sage
@@ -84,27 +85,13 @@ export async function buildReport(profile, entries) {
   txt("4-WEEK SUMMARY", MARGIN, cy, { size: 8, font: bold, color: MID });
 
   cy -= 20;
-  const decided   = entries.filter((e) => e.completed !== null);
-  const doneCount = entries.filter((e) => e.completed === true).length;
-  const rate      = decided.length ? Math.round((doneCount / decided.length) * 100) : 0;
-
-  // Streak: consecutive weeks (from most recent) with >= 1 completion
-  let streak = 0;
-  for (let w = 0; w < 8; w++) {
-    const wEnd   = new Date(now.getTime() - w * 7 * 24 * 60 * 60 * 1000);
-    const wStart = new Date(wEnd.getTime() - 7 * 24 * 60 * 60 * 1000);
-    const had = entries.some((e) => {
-      const d = new Date(e.date);
-      return d >= wStart && d < wEnd && e.completed === true;
-    });
-    if (had) streak++;
-    else break;
-  }
+  const summary = computeReportStats(entries, now);
+  const { completed: doneCount, completionRate: rate, streak } = summary;
 
   const stats = [
     { label: "GOALS SET",       value: String(entries.length) },
     { label: "COMPLETED",       value: String(doneCount) },
-    { label: "COMPLETION RATE", value: `${rate}%` },
+    { label: "COMPLETION RATE", value: rate === null ? "Unknown" : `${rate}%` },
     { label: "CURRENT STREAK",  value: `${streak} wk${streak !== 1 ? "s" : ""}` },
   ];
 
@@ -118,7 +105,9 @@ export async function buildReport(profile, entries) {
     txt(s.value, bx + 8, cy - 28, { size: valSize, font: bold, color: GREEN });
   });
 
-  cy -= 58;
+  cy -= 54;
+  txt(`Completion rate uses reported outcomes: ${summary.decided} of ${entries.length} goals.`, MARGIN, cy, { size: 7, color: MID });
+  cy -= 12;
   rule(cy, LIGHT);
 
   // ── Activity log ──────────────────────────────────────────────────────────
@@ -183,7 +172,7 @@ export async function buildReport(profile, entries) {
   dot(MARGIN + 74, cy, RED);
   txt("Not completed", MARGIN + 84, cy, { size: 7, color: MID });
   dot(MARGIN + 164, cy, LIGHT);
-  txt("Pending confirmation", MARGIN + 174, cy, { size: 7, color: MID });
+  txt("Outcome unknown", MARGIN + 174, cy, { size: 7, color: MID });
   txt("(P) = adjusted goal", MARGIN + 290, cy, { size: 7, color: MID });
 
   cy -= 14;
@@ -194,7 +183,7 @@ export async function buildReport(profile, entries) {
   txt("WEEKLY PROGRESS (last 4 weeks)", MARGIN, cy, { size: 8, font: bold, color: MID });
   cy -= 6;
 
-  const BAR_MAX_W = USABLE_W - 100;
+  const BAR_MAX_W = 130;
 
   for (let w = 0; w < 4; w++) {
     cy -= 14;
@@ -203,21 +192,24 @@ export async function buildReport(profile, entries) {
     const week   = `Week ${4 - w}`;
 
     const weekEntries   = entries.filter((e) => { const d = new Date(e.date); return d >= wStart && d < wEnd; });
-    const hadGoal       = weekEntries.length > 0;
-    const hadCompletion = weekEntries.some((e) => e.completed === true);
+    const weekStats = computeReportStats(weekEntries, now);
+    const notCompleted = weekStats.decided - weekStats.completed;
 
     txt(week, MARGIN, cy, { size: 8, color: MID });
 
-    if (hadGoal) {
+    if (weekEntries.length) {
       // Background track
       box(MARGIN + 55, cy - 2, BAR_MAX_W, 9, LIGHT);
-      // Fill: green if completed, red-tinted if not
-      const fillColor = hadCompletion ? GREEN : RED;
-      const fillW = hadCompletion ? BAR_MAX_W : BAR_MAX_W * 0.25;
-      box(MARGIN + 55, cy - 2, fillW, 9, fillColor);
-      const label = hadCompletion ? "Goal completed" : "Goal not completed";
-      const labelColor = hadCompletion ? GREEN : RED;
-      txt(label, MARGIN + 55 + BAR_MAX_W + 8, cy, { size: 8, font: bold, color: labelColor });
+      // Only reported outcomes get colored segments; unknown outcomes stay gray.
+      const completeW = BAR_MAX_W * weekStats.completed / weekEntries.length;
+      const incompleteW = BAR_MAX_W * notCompleted / weekEntries.length;
+      if (completeW) box(MARGIN + 55, cy - 2, completeW, 9, GREEN);
+      if (incompleteW) box(MARGIN + 55 + completeW, cy - 2, incompleteW, 9, RED);
+      const counts = [];
+      if (weekStats.completed) counts.push(`${weekStats.completed} completed`);
+      if (notCompleted) counts.push(`${notCompleted} not completed`);
+      if (weekStats.unknown) counts.push(`${weekStats.unknown} unknown`);
+      txt(counts.join("; "), MARGIN + 55 + BAR_MAX_W + 8, cy, { size: 8, color: MID });
     } else {
       box(MARGIN + 55, cy - 2, BAR_MAX_W, 9, rgb(0.96, 0.96, 0.96));
       txt("No goal set", MARGIN + 55 + BAR_MAX_W + 8, cy, { size: 8, color: MID });

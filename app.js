@@ -31,24 +31,23 @@ import {
   setLedgerConfidence,
   getLedgerEntries,
   setReportSchedule,
-  shouldSuppressSnag,
-  markSnagSent,
   appendSafetySample,
   incrementL3Counter,
   resetL3Counter,
   readRecentUserTurns,
 } from "./chatStore.js";
 import { buildSystemPrompt } from "./prompts.js";
-import { extract, buildIcs, nextOccurrence, resolveDurationMinutes } from "./weekCard.js";
+import { buildIcs, nextOccurrence, resolveDurationMinutes } from "./weekCard.js";
 import { sgtDateStamp } from "./singaporeTime.js";
 import { formatPlan, planCaption, goalToken, confidenceKeyboard, planKeyboard, escapeHtml } from "./planPresentation.js";
-import { COACH_TOOLS, extractFromToolCalls } from "./coachTools.js";
+import { COACH_TOOLS } from "./coachTools.js";
 import { triggers as crisisTriggers, CRISIS_RESPONSE, medicalEmergency, MEDICAL_RESPONSE } from "./crisisFilter.js";
 import { classify, safetyResponse, SAFETY_FALLBACK_COPY, classifyCheckin, classifyTrajectory } from "./safetyClassifier.js";
 import { buildReport } from "./report.js";
 import { maybeReportNarrative } from "./reportNarrative.js";
 import { findEvents } from "./eventScout.js";
-import { callWithRetry } from "./llmRetry.js";
+import { runCoachingTurn, coachingFailureMetadata } from "./coachCompletion.js";
+import { coachingRecoveryReply, timePressureReply } from "./coachFallback.js";
 import { invalidateOptionalWork, scheduleEventSuggestion, withOptionalChatWork } from "./optionalWork.js";
 import { coachingRequestOptions } from "./coachConfig.js";
 import { recordTiming, replyFeedback, timeStage, traceId, withReplyTiming } from "./replyTiming.js";
@@ -56,19 +55,6 @@ import { recordTiming, replyFeedback, timeStage, traceId, withReplyTiming } from
 // Structured event logger — matches scheduler.js pattern for Cloudflare Logs.
 function log(event, data = {}) {
   console.log(JSON.stringify({ ts: new Date().toISOString(), event, ...data }));
-}
-
-// A successful HTTP response may still contain unusable model output. Parse
-// before accepting any side effects; only a visible reply or a card can finish
-// a turn. Card details are validated by the existing clarification flow below.
-function parseCoachCompletion(completion) {
-  const message = Array.isArray(completion?.choices) ? completion.choices[0]?.message : null;
-  const text = typeof message?.content === "string" ? message.content.trim() : "";
-  const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
-  const extracted = toolCalls.length
-    ? extractFromToolCalls({ content: text, tool_calls: toolCalls })
-    : extract(text);
-  return { text, extracted, usable: Boolean(extracted.cleaned || extracted.card) };
 }
 
 function startChatActionLoop(ctx, action = "typing", intervalMs = 4_000) {
@@ -893,9 +879,13 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
       break;
   }
 
+  // Recognize only open-ended time-pressure help. Delay delivery until all
+  // applicable safety checks below have completed. No new plan is inferred.
+  const busyReply = timePressureReply(userText, profile, state);
+
   // In-conversation friction detection (no pending_action required).
   // Sets pending_action but continues to LLM — SOUL.md handles the language.
-  if (!state.pending_action && FRICTION_RE.test(userText)) {
+  if (!busyReply && !state.pending_action && FRICTION_RE.test(userText)) {
     await setPendingAction(chatId, "await_pivot_reason");
   }
 
@@ -1047,6 +1037,14 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
     }
   }
 
+  if (busyReply) {
+    await appendExchange(chatId, userText, busyReply);
+    const opts = state.current_goal ? { reply_markup: planKeyboard(state.current_goal) } : undefined;
+    await ctx.reply(busyReply, opts);
+    recordTiming(ctx, "coaching_fast_path", 0, { kind: "time_pressure" });
+    return;
+  }
+
   let assistantText = "";
   let coachResponse = null;
   try {
@@ -1069,46 +1067,20 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
       params.tools = COACH_TOOLS;
       params.tool_choice = "auto";
     }
-    const completion = await timeStage(ctx, "coaching", () => callWithRetry(llm, params, { label: "coaching", traceId: traceId(ctx) }), { prompt_chars: system.length });
-    coachResponse = parseCoachCompletion(completion);
-
-    // A tool-only card is valid, but unknown tools, malformed arguments and
-    // internal markers alone do not give the user a reply. Recover once using
-    // the same bounded retry as an empty completion, before persisting effects.
-    if (!coachResponse.usable) {
-      console.warn("Unusable completion, retrying once:", {
-        finish_reason: completion?.choices?.[0]?.finish_reason,
-        usage: completion?.usage,
-      });
-      const retry = await timeStage(ctx, "coaching_empty_retry", () => callWithRetry(llm, params, { label: "coaching_empty_retry", traceId: traceId(ctx) }));
-      coachResponse = parseCoachCompletion(retry);
-      if (!coachResponse.usable) {
-        console.warn("Retry also unusable:", {
-          finish_reason: retry?.choices?.[0]?.finish_reason,
-        });
-      }
-    }
+    coachResponse = await runCoachingTurn(llm, params, {
+      traceId: traceId(ctx),
+      onAttempt: (label, work) => timeStage(ctx, label, work, { prompt_chars: system.length }),
+    });
     assistantText = coachResponse.text;
   } catch (err) {
-    console.error("OpenRouter error:", err);
-    if (await shouldSuppressSnag(chatId)) {
-      log("snag_throttled", { chatId, kind: "exception" });
-    } else {
-      await markSnagSent(chatId);
-      await ctx.reply("Hmm, my line went quiet for a sec 🌿 Mind trying that again in a moment?");
-    }
-    return;
-  }
-
-  if (!coachResponse.usable) {
-    if (await shouldSuppressSnag(chatId)) {
-      log("snag_throttled", { chatId, kind: "empty" });
-    } else {
-      await markSnagSent(chatId);
-      await ctx.reply(
-        "That one didn't quite come through 🌿 Try rephrasing, or give it another moment?",
-      );
-    }
+    console.error(JSON.stringify({ ts: new Date().toISOString(), event: "coaching_recovery",
+      trace_id: traceId(ctx), ...coachingFailureMetadata(err) }));
+    const reply = coachingRecoveryReply(await readState(chatId));
+    // Save before acknowledging retention. Every distinct failed turn gets a
+    // continuation; webhook deduplication still suppresses transport redelivery.
+    // Never parse or apply markers/tools from an unusable provider completion.
+    await appendExchange(chatId, userText, reply);
+    await ctx.reply(reply);
     return;
   }
 
