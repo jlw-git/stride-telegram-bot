@@ -44,5 +44,5 @@ for (const f of files) {
   if (code !== 0) failed += 1;
 }
 
-console.log(`\n${files.length - failed}/${files.length} suites passed · ${totalAssertions} assertions`);
+console.log(`\n${files.length - failed}/${files.length} suites passed · ${totalAssertions} reported checks (suite-level counts)`);
 process.exit(failed ? 1 : 0);

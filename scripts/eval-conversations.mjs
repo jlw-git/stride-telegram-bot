@@ -32,6 +32,7 @@ if (fileIdx !== -1 && argv[fileIdx + 1]) {
 }
 
 const result = gradeTranscript(transcript);
+process.exitCode = result.passed ? 0 : 1;
 console.log(`# Rubric score: ${result.score}/${result.maxScore}\n`);
 for (const c of result.checks) {
   console.log(`  ${c.pass ? "✓" : "✗"} ${c.name} — ${c.detail}`);

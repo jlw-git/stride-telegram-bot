@@ -79,7 +79,7 @@ if (!process.argv.includes("--timezone-child")) {
     assert.equal(iso("Tomorrow", "07:30"), "2026-09-07T23:30:00.000Z");
   });
   check("invalid/ambiguous times, partial matches and ranges are rejected", () => {
-    for (const time of ["25:99", "7:60pm", "24:00", "00:60", "0pm", "13pm", "19pm", "7", "7:30", "7:3pm", "7-9pm", "7:30–8:30pm", "7-25pm", "7pm junk", "at 7pm", "7pm PST", "19:00:00", "", null, 1900]) assert.equal(iso("Tuesday", time), null, String(time));
+    for (const time of ["25:99", "7:60pm", "24:00", "00:60", "0pm", "13pm", "19pm", "7", "7:30", "7:3pm", "7-9pm", "7:30–8:30pm", "7-25pm", "7pm junk", "7pm PST", "19:00:00", "", null, 1900]) assert.equal(iso("Tuesday", time), null, String(time));
     assert.equal(iso("Tuesday", "7pm", new Date("bad")), null);
   });
   check("tomorrow resolves across SGT month/year and leap-day boundaries", () => {

@@ -555,6 +555,11 @@ try {
         assert.equal(messages()[0], replyText);
         const secondCoach = llmCalls.filter(({ model }) => model === "mock-coach")[1];
         assert.match(secondCoach.messages[0].content, /short walks near home[\s\S]*Which day and time would fit/);
+        const state = JSON.parse(kv.get(`chats/${chatId}/state.json`));
+        assert.deepEqual(state.current_goal, currentGoal, "neither turn silently changes the saved plan");
+        assert.match(kv.get(`chats/${chatId}/MEMORY.md`),
+          /short walks near home[\s\S]*Which day and time would fit[\s\S]*I prefer a shady walking route[\s\S]*Which day and time would fit/,
+          "both replies are saved after their own user turn in order");
         assert.equal(errors.length, 0);
       }
     });

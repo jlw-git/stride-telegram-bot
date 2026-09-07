@@ -1148,6 +1148,16 @@ Keep recovery acknowledgements classified as failed answers in live evaluation.
 
 ---
 
+### DT45: Verify complete conversations and preserve pending plans (Plan 063)
+
+**Context:** The 14:27 production recurrence exposed gaps behind passing reply tests. An explicit scheduling message still timed out; after continuation, Stride offered today at 4:30pm for 30 minutes, then rejected the user's Yes because a newly generated card failed parsing. No structured proposal survived for deterministic confirmation. The evaluator also counted recovery questions as engaged, successful answers.
+
+**Decision:** Exercise full multi-turn journeys with semantic assertions about exact plans, persistence, confirmations and delivered calendars. Store pending plan fields separately from the saved goal, anchor relative dates, commit a complete accepted proposal without regenerating it, and preserve known fields while clarifying missing ones. Refusals, corrections, expired or ambiguous offers and existing edit flows must not produce accidental commitments. Normalize supported unambiguous schedule formats while refusing ambiguity. Keep all applicable safety routing before planning changes. Score recovery messages as failed answers and reject leaked journal/role headings from user-facing output.
+
+**Verification:** Reproduce the previous failures before fixing them; include nearby wording, time formats, midnight, stale/duplicate confirmations, choices, failed and late provider responses, and realistic KV/Telegram boundaries. Passing mocked journeys establishes orchestration behavior, not model reliability. Any live validation uses fictional data and the remaining authorized request budget; never call a recovery acknowledgement a normal answer.
+
+**Live follow-up:** The new checks caught a real model proposal using a consistent relative-day/weekday annotation and a counterproposal invitation; that exact generated reply is now a regression. A separate run still exhausted the eight-second non-reasoning allowance and then the remaining reasoning budget. Increase the first conversational allowance to 20 seconds inside the unchanged 25-second total so a useful response arriving between 8 and 20 seconds is not discarded. Keep mutation rejection and early-error fallthrough unchanged. A stalled first attempt now leaves only five seconds for reasoning; this is a bounded routing tradeoff, not evidence of a measured provider success rate or an optimal timeout.
+
 ### DT44: Report missing outcome responses as unknown (Plan 062)
 
 **Context:** Report calculations treated legacy missing completion fields as
