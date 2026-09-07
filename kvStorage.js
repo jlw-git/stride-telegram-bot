@@ -8,6 +8,14 @@
 // request or scheduled invocation.
 
 const PREFIX = "chats/";
+const WRITE_MAX_ATTEMPTS = 3;
+const WRITE_RETRY_DELAY_MS = 1100;
+
+function isWriteThrottled(error) {
+  const status = error?.status ?? error?.response?.status;
+  if (status !== undefined) return status === 429;
+  return /^KV PUT failed:\s*429\b/i.test(error?.message ?? "");
+}
 
 export function makeKvStorage(kv) {
   return {
@@ -16,7 +24,19 @@ export function makeKvStorage(kv) {
     },
 
     async write(key, value) {
-      await kv.put(PREFIX + key, value);
+      // Conversation turns update the same state key several times. Workers
+      // KV permits one write/key/second, so await a short cooldown only for an
+      // explicit throttle. Preserve the snapshot and surface other failures.
+      for (let attempt = 1; attempt <= WRITE_MAX_ATTEMPTS; attempt++) {
+        try {
+          await kv.put(PREFIX + key, value);
+          return;
+        } catch (error) {
+          if (!isWriteThrottled(error) || attempt === WRITE_MAX_ATTEMPTS) throw error;
+          console.log(JSON.stringify({ event: "kv_write_retry", attempt, delay_ms: WRITE_RETRY_DELAY_MS }));
+          await new Promise((resolve) => setTimeout(resolve, WRITE_RETRY_DELAY_MS));
+        }
+      }
     },
 
     async delete(key) {

@@ -4,8 +4,11 @@
 // reply when one retry would have succeeded.
 
 const DEFAULT_MAX_ATTEMPTS = 3;    // initial + 2 retries
-const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_ELAPSED_MS = 25_000;
+// A healthy coaching reply can take longer than 15s. Give it the existing
+// total budget instead of restarting it with less time to finish (Plan 059).
+// Classifiers retain their explicit shorter per-attempt limits.
+const DEFAULT_TIMEOUT_MS = DEFAULT_MAX_ELAPSED_MS;
 const DEFAULT_BASE_DELAY_MS = 300;
 const DEFAULT_JITTER_RATIO = 0.2;
 

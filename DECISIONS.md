@@ -1039,3 +1039,31 @@ guarantee exactly-once messages.
 
 **Verification:** Plan 058 records failing probes, fixes and final suite/build
 results. No deployment or live Telegram messages are required for this pass.
+
+---
+
+### DT41: Match persistence and request timing to real service limits (Plan 059)
+
+**Context:** After DT39/DT40 deployed, a user reported the same fallback at
+12:17 Singapore time when explaining that today and tomorrow were too busy.
+Replaying that input through the Worker with Cloudflare's documented one-write-
+per-key-per-second limit reproduces the exact apology before any model call.
+Engagement tracking writes `state.json`, then clearing previous choices or
+recording the busy barrier writes the same key again within 160 ms. The adapter
+previously passed the resulting KV 429 straight to the webhook error handler.
+
+Separate live, entirely synthetic OpenRouter probes returned valid responses
+after 13.383 and 18.023 seconds. The default 15-second attempt timeout can
+discard a healthy response and restart it with less than ten seconds remaining.
+These are reproduced failure modes; production logs are still needed to
+attribute the specific 12:17 incident.
+
+**Decision:** Retry only explicit KV write-throttling failures after 1.1 seconds,
+up to three attempts, awaiting persistence and preserving the exact value on
+each retry. Keep permanent storage failures and exhausted retries visible;
+do not log stored content. Let the default LLM attempt use the existing full
+25-second total budget. Keep explicit shorter classifier timeouts, fast-error
+retries, abort handling and total deadlines intact. Add regression cases using
+the reported conversation and the services' timing behavior.
+
+**Reference:** [Cloudflare KV per-key write limits](https://developers.cloudflare.com/kv/api/write-key-value-pairs/#limits-to-kv-writes-to-the-same-key).
