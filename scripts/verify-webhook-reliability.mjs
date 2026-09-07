@@ -107,6 +107,7 @@ const writes = [];
 let brokenReadKey = null;
 let kvFault = null;
 let kvReadGate = null;
+let kvWriteRateLimit = null;
 function maybeFailKv(method, key) {
   if (kvFault?.method === method && kvFault.key === key && kvFault.remaining > 0) {
     kvFault.remaining--;
@@ -125,6 +126,7 @@ const env = {
   }),
   STRIDE_KV: {
     async get(key) {
+      if (kvWriteRateLimit) await new Promise((resolve) => setTimeout(resolve, 20));
       if (key === brokenReadKey) throw new Error("Synthetic KV read failure");
       maybeFailKv("get", key);
       // Capture the value at read start: two concurrent Workers KV reads can
@@ -138,6 +140,16 @@ const env = {
     },
     async put(key, value, options) {
       maybeFailKv("put", key);
+      if (kvWriteRateLimit) {
+        // Regional I/O latency does not prevent the app's consecutive writes
+        // from hitting Cloudflare's one-write/key/second limit (Plan 059).
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const previous = kvWriteRateLimit.lastWritten.get(key);
+        const rejected = previous !== undefined && now - previous < 1000;
+        kvWriteRateLimit.attempts.push({ key, value, at: now, rejected });
+        if (rejected) throw new Error("KV PUT failed: 429 Too Many Requests");
+        kvWriteRateLimit.lastWritten.set(key, now);
+      }
       kv.set(key, value);
       writes.push({ key, value, options });
     },
@@ -216,6 +228,7 @@ async function check(name, run) {
   sends.length = llmCalls.length = errors.length = 0;
   brokenReadKey = null;
   kvFault = kvReadGate = null;
+  kvWriteRateLimit = null;
   coachGate = telegramGate = null;
   coachGateText = coachFailText = null;
   rejectTelegram = false;
@@ -231,6 +244,49 @@ async function check(name, run) {
 
 try {
   const { default: worker } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`);
+
+  for (const withChoices of [false, true]) {
+    await check(`busy reply survives per-key KV throttling ${withChoices ? "with" : "without"} previous choices`, async () => {
+      const chatId = withChoices ? 955360021 : 955360020;
+      const updateId = withChoices ? 21 : 20;
+      fixture(chatId);
+      const stateKey = `chats/${chatId}/state.json`;
+      if (withChoices) {
+        kv.set(stateKey, JSON.stringify({ ...JSON.parse(kv.get(stateKey)),
+          pending_choices: ["Evening walk", "Lunchtime stroll"], pick_turn: 1,
+        }));
+      }
+      const userText = "Too busy today, i have something on at night today. Same tomorrow too. How to find time?";
+      kvWriteRateLimit = { lastWritten: new Map(), attempts: [] };
+      const ctx = context();
+      let settled = false;
+      const handling = worker.fetch(request(updateId, chatId, userText), env, ctx)
+        .then((response) => { settled = true; return response; });
+      await advance(10_000);
+      assert.equal(settled, true, "bounded storage retries finish the conversation");
+      assert.equal((await handling).status, 200);
+      await Promise.all(ctx.entries.map(({ promise }) => promise));
+      assert.deepEqual(messages(), [replyText], "storage throttling must not replace valid coaching with an apology");
+      assert.equal(llmCalls.filter(({ model }) => model === "mock-coach").length, 1);
+      assert.equal(errors.length, 0);
+      assert.match(kv.get(`chats/${chatId}/MEMORY.md`), /Too busy today/);
+      const state = JSON.parse(kv.get(stateKey));
+      assert.equal(state.pending_action, "await_pivot_reason");
+      assert.deepEqual(state.pending_choices, []);
+      assert.equal(state.l3_turn_count, 1);
+      assert.deepEqual(state.current_goal, currentGoal);
+      const attempts = kvWriteRateLimit.attempts.filter(({ key }) => key === stateKey);
+      assert.ok(attempts.some(({ rejected }) => rejected), "fixture must exercise real per-key write pressure");
+      for (const [index, attempt] of attempts.entries()) {
+        if (!attempt.rejected) continue;
+        const retried = attempts[index + 1];
+        assert.ok(retried && !retried.rejected);
+        assert.equal(retried.value, attempt.value, "retry preserves the exact state snapshot");
+        assert.ok(retried.at - attempt.at >= 1100, "retry waits beyond the per-key limit");
+      }
+      assert.ok(ctx.entries.every((entry) => entry.settled && !entry.error));
+    });
+  }
 
   await check("successful coaching past 10 seconds completes once and preserves its conversation", async () => {
     const chatId = 955360001;
