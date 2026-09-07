@@ -1133,6 +1133,19 @@ existing adjustment controls. Exclude concrete scheduling instructions, health
 questions, refusals and active editing flows. This removes the coaching call
 from the reproduced busy-help path instead of merely extending its timeout.
 
+**Live follow-up:** The first candidate answered five busy-help cases in
+3.055–5.520 seconds, but a normal follow-up still timed out. Replaying that
+follow-up with reasoning off and default provider routing returned a useful
+answer in 7.567 seconds end to end. Earlier none/default probes also completed
+five quality fixtures, but reasoning-off with latency sorting had invented a
+calendar time. Therefore enable an eight-second fast conversational attempt
+with none/default routing while rejecting calendar/profile/stage mutations from
+that attempt. Mutations and unusable or overlong fast output must pass through
+the original reasoning configuration within the remaining total budget. Direct
+confirmation/edit turns can skip the fast attempt. This reduces exposure to
+reasoning-only stalls without promoting reasoning-off calendar generation.
+Keep recovery acknowledgements classified as failed answers in live evaluation.
+
 ---
 
 ### DT44: Report missing outcome responses as unknown (Plan 062)

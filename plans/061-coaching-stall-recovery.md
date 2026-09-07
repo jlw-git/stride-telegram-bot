@@ -11,9 +11,9 @@ one coaching budget. Do not claim an improvement from a larger timeout alone.
 
 ## Implemented
 
-- `runCoachingTurn` shares one 25-second budget across the initial request and
-  one unusable-output retry. Healthy replies taking 18 seconds still succeed;
-  stalled or abort-ignoring transports cannot hold the chat beyond the budget.
+- `runCoachingTurn` shares one 25-second budget across all coaching attempts.
+  The normal reasoning path still accepts healthy 18-second replies; stalled
+  or abort-ignoring transports cannot hold coaching beyond the budget.
 - Failed coaching saves the user's input and the actual continuation before
   acknowledging retention. The next turn can continue from that context. No
   discarded markers or tools can write a profile or commitment. Each distinct
@@ -25,17 +25,35 @@ one coaching budget. Do not claim an improvement from a larger timeout alone.
   flows, refusals, unfamiliar health context and concrete scheduling, and keeps
   the current goal and ledger unchanged. Unknown language uses normal coaching.
   Incomplete onboarding and paused chats retain their existing paths.
+- `COACH_FAST_TEXT=on` enables an eight-second attempt using reasoning off and
+  default provider routing for ordinary conversation. Only concise text and
+  valid choices can finish it. Profile/stage/calendar effects, unbacked write
+  claims, exposed planning, malformed tools and overlong output fall through
+  to the configured reasoning request. That request gets the remaining budget
+  (17 seconds after a fast timeout), not a reset deadline. Confirmations and
+  active editing flows skip the fast attempt. The Worker enables the flag;
+  generic/local defaults keep it off, and `off` is the rollback switch.
 
 ## Verification
 
-- `npm test`: 29 suites, 759 checks passed, including 25 conversation
-  continuation cases and 9 shared-budget cases. Real SDK/framework regressions
+- `npm test`: 29 suites, 776 checks pass, including 30 conversation continuation
+  cases and 21 shared-budget/fast-response guard cases. Real SDK/framework regressions
   cover slow body parsing, per-key KV throttling, safety routing, calendar
   confirmation, stale buttons and Telegram redelivery.
-- Worker dry run passed: 1468.15 KiB / 357.17 KiB gzip. Model and safety
-  configuration remain the production low-reasoning/latency-routing settings.
+- Worker dry run passes (1472.47 KiB / 358.48 KiB gzip) with `COACH_FAST_TEXT=on`. The normal reasoning
+  configuration stays low/latency, and all safety settings remain unchanged.
 - Independent live baseline on the preceding PR7 release reproduced three
   coaching timeouts in six synthetic trials. A traced PR8 production call also
   exhausted its coaching budget. These are separate samples, not an aggregate
   production error-rate estimate.
-- Coordinated live candidate validation and production verification pending.
+- First candidate: five busy-help trials completed normally in 3.055–5.520
+  seconds (mean 4.308 seconds), compared with 12.872–31.261 seconds (mean
+  23.206 seconds) for those same five baseline scenarios. The sixth follow-up
+  still timed out and returned retained-input recovery, correctly scored as
+  a failed answer. All six candidate inputs were preserved in memory.
+- Configuration diagnosis: with the same busy→follow-up conversation and
+  frozen source, none/default routing produced a normal follow-up in 7.567
+  seconds. It used three requests including safety and the preceding busy
+  turn. This motivated the guarded fast attempt; it is not a reliability-rate
+  estimate and does not justify reasoning-off calendar generation.
+- Final guarded candidate validation and production verification pending.

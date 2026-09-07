@@ -49,7 +49,7 @@ import { findEvents } from "./eventScout.js";
 import { runCoachingTurn, coachingFailureMetadata } from "./coachCompletion.js";
 import { coachingRecoveryReply, timePressureReply } from "./coachFallback.js";
 import { invalidateOptionalWork, scheduleEventSuggestion, withOptionalChatWork } from "./optionalWork.js";
-import { coachingRequestOptions } from "./coachConfig.js";
+import { canTryFastText, coachingRequestOptions } from "./coachConfig.js";
 import { recordTiming, replyFeedback, timeStage, traceId, withReplyTiming } from "./replyTiming.js";
 
 // Structured event logger — matches scheduler.js pattern for Cloudflare Logs.
@@ -1069,6 +1069,7 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
     }
     coachResponse = await runCoachingTurn(llm, params, {
       traceId: traceId(ctx),
+      fastText: Boolean(features.coaching?.fastText && canTryFastText(userText, state)),
       onAttempt: (label, work) => timeStage(ctx, label, work, { prompt_chars: system.length }),
     });
     assistantText = coachResponse.text;

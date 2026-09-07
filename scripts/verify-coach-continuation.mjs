@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { processUserText } from "../app.js";
 import { timePressureReply } from "../coachFallback.js";
+import { canTryFastText, coachingConfigFromEnv } from "../coachConfig.js";
 import { setStorage } from "../storage.js";
 import { ensureChat, writeUserProfile, writeMotivation, readState, writeState,
   appendExchange, readMemoryForPrompt, readUserProfile, writeAblationArm } from "../chatStore.js";
@@ -35,7 +36,7 @@ async function fixture(extra = {}) {
   await writeState(id, state);
   return id;
 }
-async function turn(id, input, { coach, safety = '{"category":0,"level":"L0"}', trajectory } = {}) {
+async function turn(id, input, { coach, safety = '{"category":0,"level":"L0"}', trajectory, features } = {}) {
   const calls = [], sent = [];
   const llm = { chat: { completions: { async create(params) {
     calls.push(params);
@@ -45,11 +46,55 @@ async function turn(id, input, { coach, safety = '{"category":0,"level":"L0"}', 
     return { choices: [{ finish_reason: "stop", message: { content } }] };
   } } } };
   const ctx = { chat: { id }, async reply(text, options) { sent.push({ text, options }); }, async replyWithChatAction() {} };
-  await processUserText(ctx, id, input, llm, "coach", "off", "safety", false);
+  await processUserText(ctx, id, input, llm, "coach", "off", "safety", false, features);
   return { calls, sent, memory: await readMemoryForPrompt(id), state: await readState(id) };
 }
 
 try {
+  await check("fast conversation requires explicit deployment opt-in", () => {
+    assert.equal(coachingConfigFromEnv({}).fastText, false);
+    assert.equal(coachingConfigFromEnv({ COACH_FAST_TEXT: " on " }).fastText, true);
+    assert.throws(() => coachingConfigFromEnv({ COACH_FAST_TEXT: "yes" }), /Invalid/);
+  });
+  await check("confirmation and edit turns use reasoning directly", () => {
+    for (const text of ["Tuesday", "7:30pm", "Yes, please save it", "Can you change the plan?"]) assert.equal(canTryFastText(text), false);
+    assert.equal(canTryFastText("Can we keep it that short?", { pending_action: "await_plan_time" }), false);
+    assert.equal(canTryFastText("Can we keep it that short?", { coaching_paused: true }), false);
+    assert.equal(canTryFastText("Five minutes at lunchtime sounds more manageable. Can we keep it that short?"), true);
+  });
+  const fastFeatures = { coaching: { fastText: true, reasoning: "low", providerSort: "latency" } };
+  await check("ordinary follow-up uses fast model text with safety unchanged", async () => {
+    const result = await turn(await fixture(), "Five minutes at lunchtime sounds more manageable. Can we keep it that short?", { features: fastFeatures, coach: params => {
+      assert.deepEqual(params.reasoning, { effort: "none" });
+      assert.equal(params.provider, undefined);
+      return "Yes, a short version is fine. What day would work for you?";
+    } });
+    assert.equal(result.calls.length, 2);
+    assert.deepEqual(result.calls[0].reasoning, { effort: "low" });
+    assert.equal(result.calls[0].provider, undefined);
+    assert.match(result.sent[0].text, /short version is fine/);
+  });
+  await check("fast model cannot create an unconfirmed calendar", async () => {
+    let calls = 0;
+    const id = await fixture();
+    const result = await turn(id, "Can we keep it short?", { features: fastFeatures, coach: params => {
+      if (++calls === 1) return 'Here is your plan.\n```json\n{"activity":"Walk","duration":"5 min","day":"Tuesday","time":"7pm","location":"Home"}\n```';
+      assert.deepEqual(params.reasoning, { effort: "low" });
+      assert.deepEqual(params.provider, { sort: "latency" });
+      return "What day and time would work for you?";
+    } });
+    assert.equal(calls, 2);
+    assert.equal(result.state.current_goal, null);
+    assert.deepEqual(result.sent.map(reply => reply.text), ["What day and time would work for you?"]);
+    assert.doesNotMatch(result.memory, /Here is your plan|7pm/);
+  });
+  await check("confirmation skips the fast attempt", async () => {
+    const result = await turn(await fixture(), "Tuesday", { features: fastFeatures, coach: params => {
+      assert.deepEqual(params.reasoning, { effort: "low" });
+      return "What time on Tuesday would work?";
+    } });
+    assert.equal(result.calls.length, 1);
+  });
   for (const current_goal of [null, goal]) {
     await check("busy help skips coaching and preserves the exact plan", async () => {
       const id = await fixture({ current_goal });

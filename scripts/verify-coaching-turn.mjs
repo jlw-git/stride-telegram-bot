@@ -219,6 +219,188 @@ try {
     assert.equal(logs.findLast(row => row.event === "llm_attempt").code, "INVALID_API_KEY");
     assert.doesNotMatch(JSON.stringify(logs), /private input|private reasoning|Private wrong name|private auth body/);
   });
+
+  const reasoningParams = { ...params, reasoning: { effort: "low" }, provider: { sort: "latency" } };
+  await check("fast text uses one non-reasoning default-route call and accepts concise choice buttons", async () => {
+    const client = fakeClient([completion("Which option feels manageable?\n[BTN: Short walk]\n[BTN: Gentle stretch]")]);
+    const labels = [];
+    const result = await runCoachingTurn(client, reasoningParams, {
+      fastText: true, onAttempt: (label, work) => { labels.push(label); return work(); },
+    });
+    assert.equal(result.extracted.cleaned, "Which option feels manageable?");
+    assert.deepEqual(result.extracted.buttons, ["Short walk", "Gentle stretch"]);
+    assert.equal(client.requests.length, 1);
+    assert.deepEqual(labels, ["coaching_fast_text"]);
+    assert.deepEqual(client.requests[0].request.reasoning, { effort: "none" });
+    assert.equal(Object.hasOwn(client.requests[0].request, "provider"), false);
+    assert.equal(client.requests[0].options.timeout <= 8_000, true);
+    assert.deepEqual(reasoningParams.reasoning, { effort: "low" }, "original params are untouched");
+    assert.deepEqual(reasoningParams.provider, { sort: "latency" });
+  });
+
+  await check("a fabricated fast card for a day-only answer is discarded before reasoning clarification", async () => {
+    const fastCard = completion("Saved your plan.\n```json\n" + JSON.stringify({ activity: "Walk", duration: "10 minutes",
+      day: "Tuesday", time: "7:30pm", location: "Home" }) + "\n```");
+    const client = fakeClient([fastCard, completion("What time on Tuesday would fit?")]);
+    const result = await runCoachingTurn(client, { ...reasoningParams, messages: [{ role: "user", content: "Tuesday" }] }, { fastText: true });
+    assert.equal(client.requests.length, 2);
+    assert.equal(result.text, "What time on Tuesday would fit?");
+    assert.equal(result.extracted.card, null);
+    assert.deepEqual(client.requests[1].request.reasoning, { effort: "low" });
+    assert.deepEqual(client.requests[1].request.provider, { sort: "latency" });
+  });
+
+  await check("fast profile/stage effects, mutation tools and mixed markers all fall through", async () => {
+    const variants = [
+      completion("Got it.\nONBOARD_NAME: Private wrong name"),
+      completion("Got it.\nONBOARD_LOCATION: Bedok"),
+      completion("Got it.\nONBOARD_MOTIVATION: More energy"),
+      completion('Got it.\nONBOARD_COMPLETE: {"name":"Sam","location":"Bedok","interests":["Walking"]}'),
+      completion("Got it.\n[TTM: Action]"),
+      completion("Got it.", { tool_calls: [tool("setProfileField", '{"field":"name","value":"Private wrong name"}')] }),
+      completion("Got it.", { tool_calls: [tool("setProfileField", "{")] }),
+      completion("Saved.", { tool_calls: [tool("scheduleActivity", '{"activity":"Walk","day":"Tuesday","time":"7pm","location":"Home"}')] }),
+      completion("Got it.\nONBOARD_NAME: Private wrong name", { tool_calls: [tool("offerChoices", '{"choices":["Walk"]}')] }),
+      completion("Got it.", { tool_calls: [tool("setTtmStage", '{"stage":"Action"}')] }),
+      completion("Got it.", { tool_calls: [tool("unknown", "{}")] }),
+    ];
+    for (const fast of variants) {
+      const client = fakeClient([fast, completion()]);
+      const result = await runCoachingTurn(client, reasoningParams, { fastText: true });
+      assert.equal(client.requests.length, 2);
+      assert.equal(result.text, "Which day would fit?");
+      assert.equal(result.extracted.onboardName, null);
+      assert.equal(result.extracted.card, null);
+      assert.equal(result.extracted.ttmStage, null);
+      assert.equal(logs.at(-2).event, "coaching_fast_fallthrough");
+      assert.equal(logs.at(-2).reason, "side_effects");
+    }
+  });
+
+  await check("fast tool-mode choice buttons remain allowed without mutations", async () => {
+    const client = fakeClient([completion("Which option fits?", { tool_calls: [tool("offerChoices", '{"choices":["Short walk","Gentle stretch"]}')] })]);
+    const result = await runCoachingTurn(client, reasoningParams, { fastText: true });
+    assert.equal(client.requests.length, 1);
+    assert.deepEqual(result.extracted.buttons, ["Short walk", "Gentle stretch"]);
+  });
+
+  await check("malformed tool-call containers reject while absent/null containers remain valid", async () => {
+    for (const calls of [{ length: 1 }, "offerChoices", 1, true, [null], [{ function: { name: "offerChoices", arguments: '{"choices":["Walk","Stretch"]}' } }]]) {
+      const client = fakeClient([completion("Which option fits?", { tool_calls: calls }), completion()]);
+      assert.equal((await runCoachingTurn(client, reasoningParams, { fastText: true })).text, "Which day would fit?");
+      assert.equal(client.requests.length, 2);
+      assert.equal(logs.findLast(row => row.event === "coaching_fast_fallthrough").reason, "malformed_tools");
+    }
+    for (const calls of [undefined, null, []]) {
+      const client = fakeClient([completion("Which option fits?", { tool_calls: calls })]);
+      assert.equal((await runCoachingTurn(client, reasoningParams, { fastText: true })).text, "Which option fits?");
+      assert.equal(client.requests.length, 1);
+    }
+  });
+
+  await check("choice-tool arguments must satisfy the bounded string-array contract", async () => {
+    for (const args of ["{", "null", "[]", "true", "{}", '{"choices":"Walk"}', '{"choices":["Walk"]}',
+      '{"choices":["Walk",null]}', '{"choices":["Walk",7]}', '{"choices":["Walk",{}]}',
+      '{"choices":["Walk","  "]}', '{"choices":["A","B","C","D","E"]}',
+      JSON.stringify({ choices: ["Walk", "x".repeat(31)] }), { choices: ["Walk", "Stretch"] }]) {
+      const client = fakeClient([completion("Which option fits?", { tool_calls: [tool("offerChoices", args)] }), completion()]);
+      assert.equal((await runCoachingTurn(client, reasoningParams, { fastText: true })).text, "Which day would fit?");
+      assert.equal(client.requests.length, 2);
+      assert.equal(logs.findLast(row => row.event === "coaching_fast_fallthrough").reason, "malformed_tools");
+    }
+  });
+
+  await check("internal effect and nested button markers cannot become visible choice labels", async () => {
+    for (const label of ["[TTM: Action]", "ONBOARD_NAME: Sam", "[BTN: Walk]", "```json {} ```"]) {
+      const client = fakeClient([completion("Which option fits?", {
+        tool_calls: [tool("offerChoices", JSON.stringify({ choices: ["Walk", label] }))],
+      }), completion()]);
+      assert.equal((await runCoachingTurn(client, reasoningParams, { fastText: true })).text, "Which day would fit?");
+      assert.equal(client.requests.length, 2);
+    }
+    const nested = fakeClient([completion("Which option fits?\n[BTN: Walk [BTN: hidden]]\n[BTN: Stretch]"), completion()]);
+    assert.equal((await runCoachingTurn(nested, reasoningParams, { fastText: true })).text, "Which day would fit?");
+    assert.equal(nested.requests.length, 2);
+    assert.equal(logs.findLast(row => row.event === "coaching_fast_fallthrough").reason, "internal_markers");
+  });
+
+  await check("exposed internal planning and more than 80 visible words cannot reach the app", async () => {
+    for (const text of ["The user has confirmed the time. Proceed to Stage4 and make the card.",
+      "Profile says the user likes walking. Which day would fit?", "<think>Decide what to say</think> Hi!",
+      "word ".repeat(81), "word ".repeat(79) + "\n[BTN: Short walk]"]) {
+      const client = fakeClient([completion(text), completion()]);
+      const result = await runCoachingTurn(client, reasoningParams, { fastText: true });
+      assert.equal(client.requests.length, 2);
+      assert.equal(result.text, "Which day would fit?");
+    }
+    const client = fakeClient([completion("word ".repeat(78) + "\n[BTN: Walk]\n[BTN: Stretch]")]);
+    const result = await runCoachingTurn(client, reasoningParams, { fastText: true });
+    assert.equal(client.requests.length, 1, "80 words including button labels are accepted");
+    assert.equal(result.extracted.buttons.length, 2);
+  });
+
+  await check("a fast transport failure gets no fast retry and safely falls through", async () => {
+    const client = fakeClient([Object.assign(new Error("private fast failure body"), { status: 503, code: "TEMPORARY_ERROR" }), completion()]);
+    const result = await runCoachingTurn(client, reasoningParams, { fastText: true });
+    assert.equal(client.requests.length, 2);
+    assert.equal(result.text, "Which day would fit?");
+    assert.deepEqual(client.requests.map(item => item.request.reasoning.effort), ["none", "low"]);
+    const fallthrough = logs.findLast(row => row.event === "coaching_fast_fallthrough");
+    assert.equal(fallthrough.reason, "error");
+    assert.equal(fallthrough.code, "TEMPORARY_ERROR");
+    assert.doesNotMatch(JSON.stringify(logs), /private fast failure body|Private wrong name|Stage4/);
+  });
+
+  await check("unbacked prose calendar-write claims fall through while memory acknowledgement remains allowed", async () => {
+    for (const text of ["I've saved your plan for Tuesday.", "Your activity is scheduled.",
+      "Your plan has been confirmed for Tuesday.", "Saved your activity for Tuesday at 7pm."]) {
+      const client = fakeClient([completion(text), completion("What time on Tuesday would fit?")]);
+      const result = await runCoachingTurn(client, reasoningParams, { fastText: true });
+      assert.equal(client.requests.length, 2);
+      assert.equal(result.text, "What time on Tuesday would fit?");
+      assert.equal(logs.findLast(row => row.event === "coaching_fast_fallthrough").reason, "write_claim");
+    }
+    const ack = "I'll remember that you prefer walks near home.";
+    const client = fakeClient([completion(ack)]);
+    assert.equal((await runCoachingTurn(client, reasoningParams, { fastText: true })).text, ack);
+    assert.equal(client.requests.length, 1);
+  });
+
+  await check("fast deadline uses 8 seconds and leaves at most 17 seconds for reasoning", async () => {
+    const labels = [];
+    const elapsed = await withClock(async () => {
+      const sdk = sdkClient([{ delay: null, ignoreAbort: true }, { delay: 18_000 }]);
+      try {
+        await assert.rejects(runCoachingTurn(sdk.client, reasoningParams, {
+          fastText: true, onAttempt: (label, work) => { labels.push(label); return work(); },
+        }), { code: "STRIDE_LLM_TIMEOUT" });
+        assert.equal(sdk.requests.length, 2);
+        assert.equal(sdk.requests[0].aborted, true);
+        assert.equal(sdk.requests[1].aborted, true);
+        assert.equal(sdk.requests[1].completed, false);
+      } finally { sdk.dispose(); }
+    });
+    assert.equal(elapsed, 25_000);
+    assert.deepEqual(labels, ["coaching_fast_text", "coaching"]);
+    assert.equal(logs.findLast(row => row.event === "coaching_fast_fallthrough").remaining_ms, 17_000);
+  });
+
+  await check("fast rejection plus unusable reasoning still share the same 25-second deadline", async () => {
+    const labels = [];
+    const elapsed = await withClock(async () => {
+      const sdk = sdkClient([{ delay: 1_000, response: completion("[TTM: Action]") },
+        { delay: 23_000, response: completion("") }, { delay: 2_000 }]);
+      try {
+        await assert.rejects(runCoachingTurn(sdk.client, reasoningParams, {
+          fastText: true, onAttempt: (label, work) => { labels.push(label); return work(); },
+        }), { code: "STRIDE_LLM_TIMEOUT" });
+        assert.equal(sdk.requests.length, 3);
+        assert.equal(sdk.requests[2].aborted, true);
+      } finally { sdk.dispose(); }
+    });
+    assert.equal(elapsed, 25_000);
+    assert.deepEqual(labels, ["coaching_fast_text", "coaching", "coaching_empty_retry"]);
+  });
 } finally {
   console.log = originalLog;
   console.warn = originalWarn;
