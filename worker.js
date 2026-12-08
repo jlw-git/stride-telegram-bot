@@ -149,6 +149,18 @@ async function claimAndHandleWebhook(request, env, updateBody, updateId) {
 
 export default {
   async fetch(request, env, ctx) {
+    // Authenticate before body parsing, storage, deduplication or error replies.
+    const secret = env.TELEGRAM_WEBHOOK_SECRET;
+    if (typeof secret !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) {
+      return new Response("Webhook unavailable", { status: 503 });
+    }
+    if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== secret) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    if (request.method !== "POST") {
+      return new Response("Method not allowed", { status: 405, headers: { Allow: "POST" } });
+    }
+
     setStorage(makeKvStorage(env.STRIDE_KV));
 
     // Idempotency: skip updates we've already processed.

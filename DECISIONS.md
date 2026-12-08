@@ -1169,3 +1169,12 @@ label unanswered or mixed-response weeks accurately. An absence of responses
 must remain unknown in both report statistics and narrative copy. This corrects
 report interpretation; stable goal identity and supersession remain separate
 planned work.
+
+
+### DT45: Authenticate Telegram webhooks before side effects
+
+Require Telegram’s `X-Telegram-Bot-Api-Secret-Token` header, configured via
+`TELEGRAM_WEBHOOK_SECRET`, before parsing or processing any update. Fail closed
+when configuration is missing or invalid. Register the same secret with
+`setWebhook`; preserve queued updates during registration. Local polling and
+cron are unaffected. See Plan 064 and https://core.telegram.org/bots/api#setwebhook.

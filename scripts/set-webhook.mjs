@@ -6,6 +6,11 @@ import "dotenv/config";
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const url = process.argv[2];
+const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
+if (typeof secret !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) {
+  console.error("TELEGRAM_WEBHOOK_SECRET must contain 1–256 letters, digits, underscores or hyphens");
+  process.exit(1);
+}
 
 if (!token) {
   console.error("TELEGRAM_BOT_TOKEN missing in .env");
@@ -21,8 +26,9 @@ const r = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({
     url,
-    // Drop pending updates so we don't replay backlog from when long-polling was active.
-    drop_pending_updates: true,
+    secret_token: secret,
+    // Preserve pending updates during authentication rollout or rotation.
+    drop_pending_updates: false,
     allowed_updates: ["message", "callback_query"],
   }),
 });

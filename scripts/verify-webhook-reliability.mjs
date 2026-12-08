@@ -115,6 +115,7 @@ function maybeFailKv(method, key) {
   }
 }
 const env = {
+  TELEGRAM_WEBHOOK_SECRET: "synthetic-webhook-secret",
   TELEGRAM_BOT_TOKEN: "000000:synthetic-offline-token",
   OPENROUTER_API_KEY: "synthetic-offline-key",
   OPENROUTER_MODEL: "mock-coach",
@@ -214,7 +215,7 @@ function fixture(chatId) {
 }
 function request(updateId, chatId, text = "I prefer evening walks") {
   return new Request("https://stride.invalid/webhook", {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { "content-type": "application/json", "X-Telegram-Bot-Api-Secret-Token": env.TELEGRAM_WEBHOOK_SECRET },
     body: JSON.stringify({ update_id: updateId, message: {
       message_id: updateId, date: Math.floor(now / 1000), chat: { id: chatId, type: "private" },
       from: { id: chatId, is_bot: false, first_name: "Sam" }, text,
@@ -245,6 +246,27 @@ async function check(name, run) {
 try {
   const workerUrl = `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`;
   const { default: worker } = await import(workerUrl);
+
+  await check("authentication rejects requests before any body, KV or background access", async () => {
+    for (const [configured, supplied, method, status] of [
+      [undefined, null, "POST", 503], ["", null, "POST", 503],
+      ["bad secret", "bad secret", "POST", 503],
+      [env.TELEGRAM_WEBHOOK_SECRET, null, "POST", 403],
+      [env.TELEGRAM_WEBHOOK_SECRET, "wrong", "POST", 403],
+      [env.TELEGRAM_WEBHOOK_SECRET, env.TELEGRAM_WEBHOOK_SECRET, "GET", 405],
+    ]) {
+      const guardedEnv = { TELEGRAM_WEBHOOK_SECRET: configured,
+        get STRIDE_KV() { assert.fail("unauthorized storage access"); } };
+      const guardedRequest = { method,
+        headers: new Headers(supplied === null ? {} : { "X-Telegram-Bot-Api-Secret-Token": supplied }),
+        clone() { assert.fail("unauthorized body access"); } };
+      const response = await worker.fetch(guardedRequest, guardedEnv, {
+        waitUntil() { assert.fail("unauthorized background work"); },
+      });
+      assert.equal(response.status, status);
+    }
+  });
+
 
   await check("invalid coaching settings cannot cache a bot without handlers across requests", async () => {
     // A fresh module instance models one cold Worker isolate. Keep all three

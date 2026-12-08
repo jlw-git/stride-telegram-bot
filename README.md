@@ -145,3 +145,16 @@ The pivot flow is a hybrid: substitute computed by rule, offer language generate
 - [`SOUL.md`](SOUL.md) — personality, conversation flow, and boundaries. This is what the LLM reads on every turn.
 
 The earlier web prototype at [`../stride-prototype/`](../stride-prototype/) is now a frozen reference (banner at the top of its `PRD.md` and `DECISIONS.md`). It captures Sprints 1–7 of the web app and the original D1–D40 decisions. Do not edit it for new requirements — bring them here instead.
+
+
+### Webhook authentication rollout
+
+Generate a random secret (for example `openssl rand -hex 32`) and save it as
+`TELEGRAM_WEBHOOK_SECRET` in ignored `.env`. Set the identical value using
+`npx wrangler secret put TELEGRAM_WEBHOOK_SECRET`. Never commit the value.
+Before deploying this change, run `npm run set-webhook -- https://<your-worker-url>`
+to register the secret with Telegram, then deploy the authenticated Worker.
+Registration preserves pending updates. The updated Worker returns 503 if the
+secret is missing/invalid and 403 for missing/wrong headers, before any chat or
+KV work. Local long-polling does not require this secret. For rotation, coordinate
+registration and Worker secret changes; mismatches reject delivery until both agree.

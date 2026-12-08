@@ -65,3 +65,7 @@ invocation_logs = true
 #   wrangler secret put OPENROUTER_API_KEY
 # Optionally:
 #   wrangler secret put BOT_INFO   # JSON of getMe() response, speeds cold start
+
+
+# Required webhook authentication:
+#   wrangler secret put TELEGRAM_WEBHOOK_SECRET
