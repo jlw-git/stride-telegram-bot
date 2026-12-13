@@ -4,11 +4,13 @@
 import assert from "node:assert/strict";
 import { Bot } from "grammy";
 import { registerHandlers } from "../app.js";
+import { tick } from "../scheduler.js";
 import { goalToken } from "../planPresentation.js";
 import { setStorage } from "../storage.js";
 import {
   ensureChat, readState, writeState, setCurrentGoal, appendLedgerEntry,
   getLedgerEntries, writeUserProfile, readUserProfile,
+  appendExchange,
 } from "../chatStore.js";
 
 const files = new Map();
@@ -40,19 +42,26 @@ globalThis.fetch = async () => {
 
 const DEFAULT_COACH_REPLY = "What time would fit your plan?";
 let coachReply = DEFAULT_COACH_REPLY;
+const safeVerdict = '{"category":0,"level":"L0"}';
+let messageVerdict = safeVerdict;
+let trajectoryVerdict = safeVerdict;
 let llmCalls = [];
 const llm = { chat: { completions: { async create(params) {
   llmCalls.push(params);
   const checkin = params.messages?.[0]?.content?.startsWith("You are classifying a reply to a wellness check-in");
-  const content = params.model === "mock-safety"
-    ? (checkin ? '{"completed":null}' : '{"category":0,"level":"L0"}')
-    : coachReply;
+  let content = coachReply;
+  if (params.model === "mock-safety") {
+    const trajectory = params.messages[0].content.startsWith("You are a trajectory safety classifier");
+    content = trajectory ? trajectoryVerdict : messageVerdict;
+    if (checkin) content = '{"completed":null}';
+  }
   return { choices: [{ message: { content }, finish_reason: "stop" }] };
 } } } };
 
 let sequence = 1;
 let sends = [];
 let rejectNextDocument = false;
+let rejectNextReply = false;
 const bot = new Bot("000000:synthetic-offline-token", {
   botInfo: {
     id: 1000, is_bot: true, first_name: "Synthetic Stride", username: "synthetic_stride_bot",
@@ -81,6 +90,10 @@ function validateTelegramText(text, mode, limit) {
 bot.api.config.use(async (_previous, method, payload) => {
   const sent = { method, payload };
   sends.push(sent);
+  if (method === "sendMessage" && rejectNextReply) {
+    rejectNextReply = false;
+    return { ok: false, error_code: 400, description: "Synthetic reply delivery failure" };
+  }
   if (method === "sendMessage") validateTelegramText(payload.text, payload.parse_mode, 4096);
   if (method === "sendDocument") {
     if (payload.caption) validateTelegramText(payload.caption, payload.parse_mode, 1024);
@@ -164,6 +177,8 @@ async function check(name, fn) {
   now = baseNow;
   coachReply = DEFAULT_COACH_REPLY;
   rejectNextDocument = false;
+  rejectNextReply = false;
+  messageVerdict = trajectoryVerdict = safeVerdict;
   try {
     await fn();
     passed++;
@@ -175,6 +190,59 @@ async function check(name, fn) {
 }
 
 try {
+  for (const source of ["message", "trajectory"]) {
+    for (const level of ["L1", "L2", "L3"]) {
+      await check(`${source} ${level} handoff applies the correct reminder policy`, async () => {
+        const { id, goal } = await fixture();
+        const category = { L1: 6, L2: 7, L3: source === "message" ? 1 : 2 }[level];
+        const verdict = JSON.stringify({ category, level });
+        const before = await readState(id);
+        if (source === "trajectory") {
+          for (let n = 0; n < 4; n++) await appendExchange(id, "A synthetic history item", "Thanks.");
+          before.l3_turn_count = 4;
+          trajectoryVerdict = verdict;
+        } else {
+          messageVerdict = verdict;
+        }
+        before.pending_pivot = { goal_token: goalToken(goal) };
+        await writeState(id, before);
+        const result = await message(id, "I would like to talk about a difficult situation at home.");
+        assert.equal(result.llmCalls.filter(call => call.model === "mock-coach").length, 0);
+        assert.equal(result.sends.filter(item => item.method === "sendMessage").length, 1);
+        const state = await readState(id);
+        const hardHandoff = level !== "L1";
+        assert.equal(state.coaching_paused, hardHandoff);
+        assert.deepEqual(state.current_goal, goal);
+        assert.deepEqual(state.pending_pivot, hardHandoff ? null : before.pending_pivot);
+        now = Date.parse(goal.scheduled_iso) - 59 * 60000;
+        const countReminders = async () => {
+          sends = [];
+          await tick(bot, null, null, false, false, false, new Date());
+          return sends.filter(item => item.method === "sendMessage" && String(item.payload.chat_id) === String(id)).length;
+        };
+        assert.equal(await countReminders(), hardHandoff ? 0 : 1);
+        if (hardHandoff) {
+          await message(id, "/plan");
+          assert.equal((await readState(id)).coaching_paused, true);
+          await tap(id, "plan_start");
+          assert.equal((await readState(id)).coaching_paused, false);
+          assert.equal(await countReminders(), 1);
+        }
+      });
+    }
+  }
+  await check("failed safety delivery leaves the pause and pending-flow cleanup persisted", async () => {
+    const { id } = await fixture({ pending: "await_plan_time" });
+    await writeState(id, { ...await readState(id), pending_choices: ["Walk"], pending_pivot: { accepted: true } });
+    messageVerdict = '{"category":7,"level":"L2"}';
+    rejectNextReply = true;
+    await assert.rejects(message(id, "I would like to talk about a difficult situation at home."), /Synthetic reply delivery failure/);
+    const state = await readState(id);
+    assert.equal(state.coaching_paused, true);
+    assert.equal(state.pending_action, null);
+    assert.equal(state.pending_pivot, null);
+    assert.deepEqual(state.pending_choices, []);
+  });
   const pendingStates = [
     null, "edit_name", "edit_location", "edit_interests", "await_confidence",
     "await_pivot_reason", "await_pivot_accept", "await_pivot_schedule", "await_plan_time",

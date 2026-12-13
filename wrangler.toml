@@ -26,11 +26,8 @@ crons = ["*/15 * * * *"]
 
 # Non-secret config. Edit values to suit your deployment.
 [vars]
-# Coaching model. Switched from the free nemotron to deepseek-v4-flash on
-# 2026-06-02: a blind, neutral-judge coaching-quality eval across 3 uncooperative
-# personas had DeepSeek win 3/3 on warmth / personalization / autonomy / MI
-# quality (~+1.5-2 pts each). flash is cheap (~$0.001-0.002/message at beta scale).
-OPENROUTER_MODEL = "deepseek/deepseek-v4-flash"
+# Coaching and background writing.
+OPENROUTER_MODEL = "google/gemini-3.5-flash-lite"
 # Plan 060 synthetic comparison: retain reasoning for reliable clarification,
 # prefer lower-latency providers. Revert sorting to "default" if needed.
 COACH_REASONING = "low"
@@ -44,15 +41,10 @@ MEMORY_AGENT = "on"       # distil chat logs into durable USER.md Notes (~daily)
 MEMORY_RETRIEVAL = "on"   # inject the most relevant past exchange into the prompt
 REPORT_NARRATIVE = "on"   # plain-English GP summary alongside the report PDF
 # COACH_TOOLCALLS — off: needs a tool-capable OPENROUTER_MODEL (e.g. openai/gpt-oss-20b:free)
-# Safety Layer 2/3 + check-in classifier model (Plan 030). Enabled 2026-06-02
-# after a safety-classifier eval: the free coaching model missed 7/7 real-risk
-# probes (incl. acute suicidal ideation with a plan); deepseek-v4-pro caught 4/7
-# with 0 false positives. Still NOT pilot-ready — clinician review (§5.7) and the
-# remaining misses (medical emergency, safeguarding) must be addressed.
-SAFETY_MODEL = "deepseek/deepseek-v4-pro"
-# Event scout web-search model (Plans 026/031/044). perplexity/sonar verified
-# working 2026-06-02; fires only after a Week Card on a cache miss (~$0.005/call).
-EVENT_SCOUT_MODEL = "perplexity/sonar"
+# Safety and check-in classification.
+SAFETY_MODEL = "openai/gpt-6.1-terra"
+# Event search on cache misses.
+EVENT_SCOUT_MODEL = "perplexity/sonar-pro"
 
 # Structured logs visible in dashboard and via `wrangler tail`. (Plan 015)
 [observability]

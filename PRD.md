@@ -373,6 +373,8 @@ Stride uses a layered safety architecture (Layer 1 → 1b → 2 → 3):
 
 Singapore crisis resources (verified, D40): **Samaritans of Singapore — call 1767, WhatsApp 9151 1767.** **mindline — call 1771.** Emergency: 995 (ambulance) / 999 (police).
 
+An L2 or L3 safety handoff pauses scheduled coaching before reply delivery. Keep the pause until the user explicitly restarts planning or confirms a new Week Card.
+
 **Known gap for a later external user pilot (not this demo):** The 7-category taxonomy and L1–L3 escalation thresholds have not been reviewed by a Singapore-registered clinician. This review remains a prerequisite for a later external user pilot; it is outside the current demo design work. Per-chat evidence is captured to `sessions/<chatId>/safety_samples.jsonl` (Plan 030) on every non-L0 verdict — fields: ISO timestamp, chatId, category, level, redacted text (≤200 chars), model name. Export via `node scripts/export-safety-samples.mjs` for the clinician packet.
 
 **Coaching-scope guardrails** (encoded in `SOUL.md` Boundaries — unchanged):

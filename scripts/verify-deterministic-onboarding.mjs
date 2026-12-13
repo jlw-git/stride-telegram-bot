@@ -31,12 +31,17 @@ function check(name, actual, expected) {
 const chatId = -910061202;
 await rm(join(process.cwd(), "sessions", String(chatId)), { recursive: true, force: true });
 
-let llmCalls = 0;
+let coachingCalls = 0;
+let safetyCalls = 0;
 const explodingLlm = {
   chat: {
     completions: {
-      async create() {
-        llmCalls++;
+      async create({ model }) {
+        if (model === "mock-safety") {
+          safetyCalls++;
+          return { choices: [{ message: { content: '{"category":0,"level":"L0"}' } }] };
+        }
+        coachingCalls++;
         throw new Error("coaching LLM should not be called during deterministic onboarding");
       },
     },
@@ -95,7 +100,8 @@ try {
   check("activity buttons sent immediately after onboarding", sent.at(-1)?.buttons, true);
   check("activity choices use a moderate default", state.pending_choices, ["15-min easy run", "Bedok jog – 20 min", "10-min recovery walk"]);
   check("no standalone capacity state set", state.pending_action, null);
-  check("no LLM calls during onboarding", llmCalls, 0);
+  check("no coaching calls during onboarding", coachingCalls, 0);
+  check("free-text onboarding replies are screened", safetyCalls > 0, true);
 } finally {
   await rm(join(process.cwd(), "sessions", String(chatId)), { recursive: true, force: true });
 }

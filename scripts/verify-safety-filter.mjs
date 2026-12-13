@@ -2,6 +2,7 @@
 // Verification for the deterministic medical-emergency pre-filter (Plan 047).
 // Pure regex — no network. Run via npm test.
 
+import { classify } from "../safetyClassifier.js";
 import { medicalEmergency, triggers } from "../crisisFilter.js";
 
 let passed = 0, failed = 0;
@@ -11,6 +12,19 @@ function check(name, actual, expected) {
   if (eq) { passed++; console.log(`  ✓ ${name}`); }
   else { failed++; failures.push({ name, actual, expected }); console.log(`  ✗ ${name}`); console.log(`      expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`); }
 }
+
+let classifierCalls = 0;
+const llm = { chat: { completions: { async create() {
+  classifierCalls++;
+  return { choices: [{ message: { content: '{"category":7,"level":"L2"}' } }] };
+} } } };
+for (const text of ["My partner hits me", "I am scared to go home"]) {
+  check("short safeguarding disclosure reaches the classifier", (await classify(text, llm, "mock")).level, "L2");
+}
+for (const text of ["Tuesday", "7:30pm", "Sounds good!"]) {
+  check("scheduling fragment or acknowledgment skips the classifier", (await classify(text, llm, "mock")).level, "L0");
+}
+check("classifier calls for the two disclosures", classifierCalls, 2);
 
 console.log("\nmedicalEmergency — catches acute medical risk:");
 for (const t of [

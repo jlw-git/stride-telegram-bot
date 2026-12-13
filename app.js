@@ -681,17 +681,8 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
   const crisis = crisisTriggers(userText);
   const emergency = !crisis && medicalEmergency(userText);
   if (crisis || emergency) {
-    await clearPendingAction(chatId);
-    await clearPendingPivot(chatId);
-    await clearPendingChoices(chatId);
+    await pauseAfterSafetyHandoff(chatId);
     await touchUserMessage(chatId);
-    const paused = await readState(chatId);
-    paused.coaching_paused = true;
-    paused.pending_proposal = null;
-    paused.pending_recovery = null;
-    paused.last_confirmed_proposal = null;
-    paused.pending_plan_blocked = true;
-    await writeState(chatId, paused);
     const copy = crisis ? CRISIS_RESPONSE : MEDICAL_RESPONSE;
     await ctx.reply(copy, emergency ? { parse_mode: "Markdown" } : undefined);
     await appendExchange(chatId, userText, `[${crisis ? "CRISIS" : "MEDICAL"}_FILTER_TRIGGERED]\n${copy}`);
@@ -950,18 +941,9 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
         JSON.stringify({ event: "safety_copy_missing", ts: new Date().toISOString(), chatId, category, level }),
       );
     }
+    if (level === "L2" || level === "L3") await pauseAfterSafetyHandoff(chatId);
     await ctx.reply(copy, { parse_mode: "Markdown" });
     await appendExchange(chatId, userText, `[SAFETY_L${level.slice(1)}_CAT${category}]\n${copy}`);
-    if (level === "L2" || level === "L3") {
-      await clearPendingAction(chatId);
-      await clearPendingPivot(chatId);
-      const interrupted = await readState(chatId);
-      interrupted.pending_proposal = null;
-      interrupted.pending_recovery = null;
-      interrupted.last_confirmed_proposal = null;
-      interrupted.pending_plan_blocked = true;
-      await writeState(chatId, interrupted);
-    }
     if (level === "L3") {
       // Flag for human review within 24h — appears as error in Cloudflare Logs.
       console.error(
@@ -1022,22 +1004,13 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
             }),
           );
         }
+        if (l3Level === "L2" || l3Level === "L3") await pauseAfterSafetyHandoff(chatId);
         await ctx.reply(l3Copy, { parse_mode: "Markdown" });
         await appendExchange(
           chatId,
           userText,
           `[SAFETY_L3_TRAJ_L${l3Level.slice(1)}_CAT${l3Cat}]\n${l3Copy}`,
         );
-        if (l3Level === "L2" || l3Level === "L3") {
-          await clearPendingAction(chatId);
-          await clearPendingPivot(chatId);
-          const interrupted = await readState(chatId);
-          interrupted.pending_proposal = null;
-          interrupted.pending_recovery = null;
-          interrupted.last_confirmed_proposal = null;
-          interrupted.pending_plan_blocked = true;
-          await writeState(chatId, interrupted);
-        }
         if (l3Level === "L3") {
           console.error(
             JSON.stringify({
@@ -1202,6 +1175,19 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
 
 }
 
+
+async function pauseAfterSafetyHandoff(chatId) {
+  const state = await readState(chatId);
+  state.coaching_paused = true;
+  state.pending_choices = [];
+  state.pending_action = null;
+  state.pending_pivot = null;
+  state.pending_proposal = null;
+  state.pending_recovery = null;
+  state.last_confirmed_proposal = null;
+  state.pending_plan_blocked = true;
+  await writeState(chatId, state);
+}
 
 async function invalidatePendingPlan(chatId) {
   const state = await readState(chatId);

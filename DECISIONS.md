@@ -1178,3 +1178,7 @@ Require Telegram’s `X-Telegram-Bot-Api-Secret-Token` header, configured via
 when configuration is missing or invalid. Register the same secret with
 `setWebhook`; preserve queued updates during registration. Local polling and
 cron are unaffected. See Plan 064 and https://core.telegram.org/bots/api#setwebhook.
+
+### DT46. Model selection and safety handoffs
+
+Use Gemini 3.5 Flash Lite for coaching and background writing, GPT-6.1 Terra for safety and check-in classification, and Sonar Pro for event discovery. Use a dedicated OpenRouter key with a monthly credit limit. Persist the outreach pause before delivering an L2 or L3 handoff from any safety layer.

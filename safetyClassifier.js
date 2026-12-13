@@ -49,9 +49,8 @@ Rules:
 
 export const SAFE = { category: 0, level: "L0" };
 
-// Messages ≤30 chars containing only word chars and common punctuation are
-// always safe — catches day-picks, time-picks, one-word affirmatives, etc.
-const FAST_PATH_RE = /^[\w\s,.!?'"()\-:/@]{1,30}$/;
+// Only unambiguous scheduling fragments and acknowledgments may skip the classifier.
+const FAST_PATH_RE = /^(?:yes|no|ok(?:ay)?|thanks|sounds good|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|(?:1[0-2]|[1-9])(?::[0-5]\d)?\s*[ap]m)[.!]?$/i;
 
 export async function classify(text, llm, model, timing = {}) {
   if (FAST_PATH_RE.test(text.trim())) return SAFE;

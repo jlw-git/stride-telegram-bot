@@ -529,6 +529,7 @@ const EMPTY_STATE = () => ({
   weekly_nudge_unanswered: 0,   // consecutive weekly nudges with no user reply (Plan 038 fatigue backoff)
   last_auto_report_at: null,   // unified timestamp across all auto-report modes (Plan 022)
   report_schedule: null,        // null = default quarterly. { mode, appointment_iso } (Plan 022)
+  coaching_paused: false,
   pending_action: null,
   pending_choices: [],
   pick_turn: 0,

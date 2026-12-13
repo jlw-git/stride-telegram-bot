@@ -15,7 +15,7 @@ fixes and verification limits.
 ## Setup
 
 1. **Create a bot** with [@BotFather](https://t.me/BotFather) on Telegram → copy the token.
-2. **Get an OpenRouter API key** at [openrouter.ai/keys](https://openrouter.ai/keys). The default model is `nvidia/nemotron-3-nano-30b-a3b:free` (free tier — 20 req/min, 200 req/day across all `:free` models). Override with `OPENROUTER_MODEL` in `.env` to use a different free or paid model.
+2. **Get an OpenRouter API key** at [openrouter.ai/keys](https://openrouter.ai/keys). Use a dedicated key and set its credit limit to US$2 with a monthly reset. The production configuration and example environment select Gemini 3.5 Flash Lite for coaching and writing, GPT-6.1 Terra for classification, and Sonar Pro for event searches. Once the key reaches its limit, paid model calls stop until the next reset.
 3. **Configure env**:
    ```bash
    cp .env.example .env
