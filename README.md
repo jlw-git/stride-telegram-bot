@@ -60,6 +60,10 @@ also set `OPENROUTER_MODEL` to a verified one (e.g. `openai/gpt-oss-20b:free`).
 Verify any model first with `node scripts/verify-toolcalls.mjs`. Off by default —
 the marker path stays in production until you flip it.
 
+## Weekly usage scorecard
+
+Run `npm run usage:weekly` with Wrangler KV read access to count recorded exchanges across 13 Singapore calendar weeks. For local sessions, run `npm run usage:weekly -- --local`. Use `--as-of YYYY-MM-DD` to set a cutoff and `STRIDE_TEST_CHAT_IDS` to exclude comma-separated test chat IDs. The report prints aggregate counts of active, first-observed and returning chats. It runs from the command line without calling a model.
+
 ## Reply speed and diagnostics (Plan 060)
 
 `COACH_REASONING` and `COACH_PROVIDER_SORT` configure only the main coaching
