@@ -49,29 +49,34 @@ function suggestionState(state) {
     choices: state.pending_choices,
     turn: state.pick_turn,
     pivot: state.pending_pivot,
+    proposal: state.pending_proposal,
+    recovery: state.pending_recovery,
   });
 }
 
-// Call while handling the originating turn under withOptionalChatWork, after
-// calendar delivery and its fit-choice state have been saved. Discovery runs
-// after that turn releases the lock; revalidation and delivery share the lock.
+// Call only for an explicit group request, while handling the originating turn
+// under withOptionalChatWork. Discovery runs after that turn releases the lock;
+// revalidation and delivery share the lock. A request needs no saved goal.
 export function scheduleEventSuggestion(ctx, chatId, state, discover, onSent = () => {}) {
   const scope = requestScopes.get(ctx);
   if (!scope || scope.key !== String(chatId)) throw new Error("Event suggestion needs a conversation work scope");
   const snapshot = suggestionState(state);
   scope.tasks.push(async () => {
-    if (latestInteractions.get(scope.key) !== scope.token) return;
-    const suggestion = await discover();
-    if (!suggestion) return;
+    if (state.coaching_paused || latestInteractions.get(scope.key) !== scope.token) return;
+    let suggestion;
+    try {
+      suggestion = await discover();
+    } catch (err) {
+      console.warn(JSON.stringify({ event: "requested_discovery_failed", chatId, error: err?.name || "Error" }));
+      suggestion = "I couldn’t check group options just now. You can try /groups again later.";
+    }
+    const deliveredText = suggestion || "I couldn’t find a suitable group option for that activity and area. You can try /groups with another activity or neighbourhood.";
     await withChatLock(chatId, async () => {
       const latest = await readState(chatId);
       if (latestInteractions.get(scope.key) !== scope.token || latest.coaching_paused ||
-          !latest.current_goal || latest.current_goal.completed || suggestionState(latest) !== snapshot) return;
-      await ctx.reply(
-        `There's also a group option nearby if you'd like company 🌿\n\n${suggestion}`,
-        { parse_mode: "Markdown" },
-      );
-      await onSent();
+          suggestionState(latest) !== snapshot) return;
+      await ctx.reply(deliveredText, { parse_mode: "HTML", link_preview_options: { is_disabled: true } });
+      await onSent(deliveredText);
     });
   });
 }

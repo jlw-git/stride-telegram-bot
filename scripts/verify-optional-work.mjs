@@ -170,17 +170,76 @@ await check("valid delayed suggestion reacquires chat lock before delivery", asy
   unlock.resolve();
   await Promise.all([competing, delayed.task]);
   assert.equal(delayed.sent.length, 1);
-  assert.match(delayed.sent[0], /group option nearby/);
+  assert.equal(delayed.sent[0], "A synthetic group walk");
 });
 
-await check("optional discovery failure preserves successful primary reply", async () => {
+await check("requested discovery failure gives a retry path and releases its lock", async () => {
   const state = await fixture();
-  const ctx = { async reply() { throw new Error("Should not send"); } };
+  const sent = [];
+  const ctx = { async reply(text, options) { sent.push({ text, options }); } };
   const result = await withOptionalChatWork(ctx, chatId, () => {
     scheduleEventSuggestion(ctx, chatId, state, async () => { throw new Error("Synthetic discovery failure"); });
     return "calendar delivered";
   });
   assert.equal(result, "calendar delivered");
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /couldn’t check.*\/groups/i);
+  assert.deepEqual(sent[0].options, { parse_mode: "HTML", link_preview_options: { is_disabled: true } });
+  assert.equal(await bounded(withChatLock(chatId, () => "released")), "released");
+});
+
+for (const goalState of ["absent", "completed"]) {
+  await check(`requested groups work with an unchanged ${goalState} goal and preserve pending state`, async () => {
+    const state = await fixture();
+    state.current_goal = goalState === "absent" ? null : { ...state.current_goal, completed: true };
+    state.pending_action = "edit_name";
+    await writeState(chatId, state);
+    const before = await readState(chatId);
+    const sent = [];
+    const saved = [];
+    const ctx = { async reply(text, options) { sent.push({ text, options }); } };
+    await withOptionalChatWork(ctx, chatId, () => {
+      scheduleEventSuggestion(ctx, chatId, state, async () => "<b>Walk Crew</b>", async (text) => saved.push(text));
+    });
+    assert.deepEqual(sent, [{ text: "<b>Walk Crew</b>", options: { parse_mode: "HTML", link_preview_options: { is_disabled: true } } }]);
+    assert.deepEqual(saved, ["<b>Walk Crew</b>"]);
+    assert.deepEqual(await readState(chatId), before);
+  });
+}
+
+await check("requested discovery empty state is visible and passed to memory hook", async () => {
+  const state = await fixture();
+  const sent = [];
+  const saved = [];
+  const ctx = { async reply(text) { sent.push(text); } };
+  await withOptionalChatWork(ctx, chatId, () => {
+    scheduleEventSuggestion(ctx, chatId, state, async () => null, async (text) => saved.push(text));
+  });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /couldn’t find.*another activity or neighbourhood/i);
+  assert.deepEqual(saved, sent);
+});
+
+await check("paused originating request skips discovery entirely", async () => {
+  const state = await fixture();
+  state.coaching_paused = true;
+  await writeState(chatId, state);
+  let calls = 0;
+  const ctx = { async reply() { throw new Error("Paused request must not send"); } };
+  await withOptionalChatWork(ctx, chatId, () => {
+    scheduleEventSuggestion(ctx, chatId, state, async () => { calls++; return "No"; });
+  });
+  assert.equal(calls, 0);
+});
+
+await check("a failed Telegram delivery does not append discovery memory", async () => {
+  const state = await fixture();
+  let remembered = false;
+  const ctx = { async reply() { throw new Error("Synthetic Telegram failure"); } };
+  await withOptionalChatWork(ctx, chatId, () => {
+    scheduleEventSuggestion(ctx, chatId, state, async () => "Walk Crew", async () => { remembered = true; });
+  });
+  assert.equal(remembered, false);
   assert.equal(await bounded(withChatLock(chatId, () => "released")), "released");
 });
 

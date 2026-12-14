@@ -49,7 +49,7 @@ prompt assembly removes developer-only AGENTS sections, reuses one profile
 snapshot and bounds interactive retrieval to the newest 30 archives with four
 concurrent reads. All SOUL rules and the recent conversation window remain.
 
-Event discovery runs after calendar delivery outside the chat lock, then
+Requested group discovery runs outside the chat lock, then
 rechecks the goal and interaction before sending. Memory maintenance similarly
 holds the lock only for snapshots and validated commits. Both are awaited by
 their original request/tick, preserving Worker lifetime. Local long-polling
@@ -77,7 +77,7 @@ When a message arrives, `processUserText` → `processUserTextInner` in
    on transient errors ([`llmRetry.js`](llmRetry.js)).
 6. **Parse & persist** — extract Week Card JSON, onboarding / `[TTM:]` / `[BTN:]`
    markers ([`weekCard.js`](weekCard.js)); update profile and ledger; render the
-   `.ics` file; fire the event scout; ask the confidence ruler; render inline
+   `.ics` file; ask the confidence ruler; render inline
    buttons.
 
 ```
@@ -129,7 +129,7 @@ The sequenced, feature-by-feature plan lives in
 | Activity ledger | Week Card sent, check-in reply | **Hybrid** — regex fast-path, LLM fallback for ambiguity |
 | Safety L1 | every message | **Rules** — crisis regex + hardcoded SG helplines |
 | Safety L2 / L3 | every message / every ~5 safe turns | **LLM** classifiers |
-| Event scouting | after Week Card | **Hybrid** — local cache first, web-search LLM fallback |
+| Event scouting | explicit group request | **Hybrid** — local cache first, web-search LLM fallback |
 | Scheduled reminders | scheduler tick | **Rules** — hardcoded copy + timing |
 | Progress reports | `/report` or schedule | **Rules** — ledger aggregation + PDF |
 

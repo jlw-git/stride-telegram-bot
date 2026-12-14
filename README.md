@@ -29,6 +29,8 @@ fixes and verification limits.
 
 ## Commands
 
+- `/groups walking in Bedok` — request a nearby group. You can also ask in a regular message.
+
 - `/start` — welcome and direct planning action; preserves your profile and saved plan
 - `/plan` — view your saved plan, change the time, make it easier, or report a due activity completed
 - `/profile` — view and edit your profile

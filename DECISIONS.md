@@ -1182,3 +1182,7 @@ cron are unaffected. See Plan 064 and https://core.telegram.org/bots/api#setwebh
 ### DT46. Model selection and safety handoffs
 
 Use Gemini 3.5 Flash Lite for coaching and background writing, GPT-6.1 Terra for safety and check-in classification, and Sonar Pro for event discovery. Use a dedicated OpenRouter key with a monthly credit limit. Persist the outreach pause before delivering an L2 or L3 handoff from any safety layer.
+
+### DT47. Request-only group discovery
+
+Run group discovery only when explicitly requested by command or conversational intent. Do not start it on calendar delivery. Recheck the coaching pause and request state before delivering a delayed result.

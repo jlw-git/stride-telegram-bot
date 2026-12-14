@@ -14,8 +14,8 @@
 // Cost note (Plan 037): the LLM scout is called ONLY on a cache miss, preserving
 // the Plan 027 cost profile. Ranking applies within whichever source set we have.
 //
-// Output is guarded before being sent: ≤ 400 chars and contains 📅 + 🔗. Anything
-// that fails is silently dropped — a scout miss never blocks Week Card delivery.
+// Requested results are compact escaped HTML with a labelled source link.
+// Oversized or malformed candidates are skipped; the caller handles no result.
 //
 // Set EVENT_SCOUT_MODEL=off to disable the LLM path (cache route still works).
 // Pick a working web-search model with: node scripts/verify-event-scout.mjs
@@ -273,20 +273,32 @@ export function rankCandidates(cands, ctx = {}) {
 }
 
 export function formatEvent(c) {
-  return `${c.emoji || "🏃"} ${c.name}\n📅 ${c.dateStr}\n📍 ${c.location}\n🔗 ${c.url}`;
-}
-
-// Final guard before relaying to the user (unchanged from Plans 026/031).
-function isValidEventResponse(text) {
-  if (!text || text.length > 400) return false;
-  return text.includes("📅") && text.includes("🔗");
+  const singleLine = (value) => String(value || "").replace(/\s+/g, " ").trim();
+  const escape = (value) => singleLine(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  let url;
+  try {
+    url = new URL(c.url);
+    if (!/^https?:$/.test(url.protocol)) return "";
+  } catch {
+    return "";
+  }
+  const name = singleLine(c.name);
+  const when = singleLine(c.dateStr) || "Date to be confirmed";
+  const where = singleLine(c.location) || "Location to be confirmed";
+  const label = c.source === "club" ? "Club website" : "Source";
+  const note = "Check current details before going.";
+  const visible = `${name}\n${when} · ${where}\n${label} · ${note}`;
+  // Reject a candidate rather than cutting a name, uncertainty or schedule.
+  if (!name || visible.length > 400 || visible.split(/\s+/).length > 80) return "";
+  const html = `<b>${escape(name)}</b>\n${escape(when)} · ${escape(where)}\n<a href="${escape(url.href)}">${label}</a> · ${note}`;
+  return html.length <= 4096 ? html : "";
 }
 
 // --- Orchestration ---------------------------------------------------------
 
 // Find the single best upcoming event matching activity + location.
 // opts.time (the Week Card goal time) feeds time-of-day ranking.
-// Returns a formatted Markdown string, or null if nothing suitable / disabled.
+// Returns escaped HTML, or null if nothing suitable / disabled.
 export async function findEvents(activity, location, llm, scoutModel, opts = {}) {
   const nowMs = Date.now();
   const cutoffMs = nowMs + RACE_WINDOW_DAYS * DAY_MS;
@@ -319,6 +331,9 @@ export async function findEvents(activity, location, llm, scoutModel, opts = {})
     if (deduped.length === 0) return null;
   }
 
-  const best = formatEvent(rankCandidates(deduped, ctx)[0]);
-  return isValidEventResponse(best) ? best : null;
+  for (const candidate of rankCandidates(deduped, ctx)) {
+    const formatted = formatEvent(candidate);
+    if (formatted) return formatted;
+  }
+  return null;
 }

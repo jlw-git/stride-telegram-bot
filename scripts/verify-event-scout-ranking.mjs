@@ -145,9 +145,17 @@ check("equal score → earliest date first", tie.map((c) => c.name), ["Sooner", 
 
 // ---- formatEvent ----------------------------------------------------------
 console.log("\nformatEvent:");
-const formatted = formatEvent({ emoji: "🚶", name: "Walk Crew", dateStr: "Saturdays 7am", location: "ECP", url: "https://w" });
-check("contains date + url markers", formatted.includes("📅") && formatted.includes("🔗"), true);
+const formatted = formatEvent({ source: "club", emoji: "🚶", name: "Walk Crew", dateStr: "Saturdays 7am", location: "ECP", url: "https://w" });
+check("compact three-line HTML with a labelled link", formatted, '<b>Walk Crew</b>\nSaturdays 7am · ECP\n<a href="https://w/">Club website</a> · Check current details before going.');
 check("under 400 chars", formatted.length < 400, true);
+check("no per-line emoji or visible raw URL", /📅|🔗|🚶/.test(formatted) || formatted.replace(/<[^>]*>/g, "").includes("https://"), false);
+const escaped = formatEvent({ name: '<b>Yoga</b> & Friends', dateStr: 'Sunday <morning>', location: 'A & B', url: 'https://example.test/?a=1&b=2' });
+check("untrusted name, schedule and location stay plain text", escaped.includes('&lt;b&gt;Yoga&lt;/b&gt; &amp; Friends') && escaped.includes('&lt;morning&gt;') && escaped.includes('A &amp; B'), true);
+check("href attributes escape ampersands", escaped.includes('href="https://example.test/?a=1&amp;b=2"'), true);
+check("unknown dates and places are explicit", formatEvent({ name: "Yoga", url: "https://example.test" }).includes("Date to be confirmed · Location to be confirmed"), true);
+check("invalid link is rejected", formatEvent({ name: "Yoga", url: "javascript:alert(1)" }), "");
+check("oversized candidate is rejected without truncation", formatEvent({ name: "Yoga ".repeat(100), url: "https://example.test" }), "");
+check("oversized URL cannot evade the message-size guard", formatEvent({ name: "Yoga", url: `https://example.test/?q=${"x".repeat(5000)}` }), "");
 
 // ---- findEvents — orchestration (mock LLM, no network) --------------------
 console.log("\nfindEvents — end-to-end with a mock scout:");
@@ -157,7 +165,7 @@ const mockLlm = (content) => ({
 
 // Non-running activity → cache empty → LLM path → ranked best returned.
 const yoga = await findEvents("yoga", "Tampines", mockLlm(SAMPLE), "mock-model", { time: "7pm" });
-check("yoga returns a formatted event", typeof yoga === "string" && yoga.includes("🔗"), true);
+check("yoga returns a formatted event", typeof yoga === "string" && yoga.includes('>Source</a>'), true);
 
 // NO_EVENTS → null.
 const none = await findEvents("yoga", "Tampines", mockLlm("NO_EVENTS"), "mock-model");
@@ -165,7 +173,9 @@ check("NO_EVENTS → null", none, null);
 
 // Walking → cache (clubs) path, no LLM, no storage → returns a club suggestion.
 const walk = await findEvents("evening walk", "East Coast Park", null, "off", { time: "7am" });
-check("walking returns a club (cache path, no model)", typeof walk === "string" && walk.includes("🔗"), true);
+check("walking returns a club (cache path, no model)", typeof walk === "string" && walk.includes('>Club website</a>'), true);
+const overlongFirst = `🧘 ${"Yoga ".repeat(100)}\n📅 Every Sunday morning\n📍 Tampines\n🔗 https://example.test/long\n\n🧘 Yoga Circle\n📅 Every Sunday morning\n📍 Bishan\n🔗 https://example.test/short`;
+check("oversized top result does not hide a valid second match", (await findEvents("yoga", "Tampines", mockLlm(overlongFirst), "mock-model"))?.startsWith("<b>Yoga Circle</b>"), true);
 
 // ---- Summary -------------------------------------------------------------
 console.log(`\n${passed} passed, ${failed} failed`);

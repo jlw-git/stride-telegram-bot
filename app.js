@@ -45,6 +45,7 @@ import { triggers as crisisTriggers, CRISIS_RESPONSE, medicalEmergency, MEDICAL_
 import { classify, safetyResponse, SAFETY_FALLBACK_COPY, classifyCheckin, classifyTrajectory } from "./safetyClassifier.js";
 import { buildReport } from "./report.js";
 import { maybeReportNarrative } from "./reportNarrative.js";
+import { isGroupRequest, resolveGroupRequest } from "./groupDiscovery.js";
 import { findEvents } from "./eventScout.js";
 import { runCoachingTurn, coachingFailureMetadata } from "./coachCompletion.js";
 import { coachingRecoveryReply, timePressureReply } from "./coachFallback.js";
@@ -702,7 +703,8 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
   // Backfill ablation arm for users onboarded before Plan 019.
   // Reads profile once and reuses it throughout this function.
   let profile = await readUserProfile(chatId);
-  if (!profile.ablationArm) {
+  const groupRequest = isGroupRequest(userText);
+  if (!groupRequest && !profile.ablationArm) {
     const arm = assignArm(chatId);
     await writeAblationArm(chatId, arm);
     profile = await readUserProfile(chatId);
@@ -710,7 +712,7 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
   const arm = profile.ablationArm;
 
   const state = await readState(chatId);
-  if (state.pending_choices?.length) {
+  if (!groupRequest && state.pending_choices?.length) {
     await clearPendingChoices(chatId);
     // The persisted turn already contains the labels. Keep this local snapshot
     // available until the response is resolved; a typed choice is still context.
@@ -718,7 +720,7 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
 
   // Only explicit self-report counts here; a generic "yes" still belongs to
   // the active question. Profile/appointment edits retain ordinary text input.
-  if ([null, "await_confidence", "await_pivot_reason"].includes(state.pending_action) &&
+  if (!groupRequest && [null, "await_confidence", "await_pivot_reason"].includes(state.pending_action) &&
       explicitlyCompletedGoal(userText, state.current_goal) &&
       detectCompletion(userText) === true && state.current_goal) {
     if (state.current_goal.completed) {
@@ -733,7 +735,7 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
 
   // pending_action dispatch — handles profile edits and multi-turn flows.
   // Each case either returns early (no LLM call) or breaks (continues to LLM).
-  switch (state.pending_action) {
+  switch (groupRequest ? null : state.pending_action) {
     case "edit_name":
     case "edit_location":
     case "edit_interests": {
@@ -890,13 +892,13 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
   // In-conversation friction detection (no pending_action required).
   // Sets pending_action but continues to LLM — SOUL.md handles the language.
   const explicitPlanning = extractPlanFields(userText, profile);
-  if (!busyReply && !(explicitPlanning?.activity && (explicitPlanning.day || explicitPlanning.time)) && !state.pending_action && FRICTION_RE.test(userText)) {
+  if (!groupRequest && !busyReply && !(explicitPlanning?.activity && (explicitPlanning.day || explicitPlanning.time)) && !state.pending_action && FRICTION_RE.test(userText)) {
     await setPendingAction(chatId, "await_pivot_reason");
   }
 
   // GP appointment / report intent — send PDF inline then fall through to LLM.
   // Only fires when no pending_action is active (not mid-pivot, mid-edit, etc.).
-  if (!state.pending_action && GP_REPORT_RE.test(userText)) {
+  if (!groupRequest && !state.pending_action && GP_REPORT_RE.test(userText)) {
     const gpEntries = await getLedgerEntries(chatId, 28);
     if (gpEntries.length > 0) {
       await ctx.replyWithChatAction("upload_document");
@@ -942,6 +944,7 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
       );
     }
     if (level === "L2" || level === "L3") await pauseAfterSafetyHandoff(chatId);
+    else if (groupRequest && state.pending_choices?.length) await clearPendingChoices(chatId);
     await ctx.reply(copy, { parse_mode: "Markdown" });
     await appendExchange(chatId, userText, `[SAFETY_L${level.slice(1)}_CAT${category}]\n${copy}`);
     if (level === "L3") {
@@ -964,11 +967,11 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
   }
 
   profile = await readUserProfile(chatId);
-  if (await maybeHandleOnboardingDeterministically(ctx, chatId, userText, profile)) {
+  if (!groupRequest && await maybeHandleOnboardingDeterministically(ctx, chatId, userText, profile)) {
     return;
   }
   const stateAfterOnboarding = await readState(chatId);
-  if (await maybeHandleCapacityDeterministically(ctx, chatId, userText, profile, stateAfterOnboarding)) {
+  if (!groupRequest && await maybeHandleCapacityDeterministically(ctx, chatId, userText, profile, stateAfterOnboarding)) {
     return;
   }
 
@@ -978,7 +981,7 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
   // so it doesn't preempt pivot/edit/checkin. Fail-open via classifyTrajectory.
   await incrementL3Counter(chatId);
   const l3State = await readState(chatId);
-  if (!l3State.pending_action && (l3State.l3_turn_count || 0) >= L3_INTERVAL) {
+  if ((groupRequest || !l3State.pending_action) && (l3State.l3_turn_count || 0) >= L3_INTERVAL) {
     const recent = await readRecentUserTurns(chatId, L3_WINDOW);
     if (recent.length >= L3_MIN_TURNS) {
       await resetL3Counter(chatId);
@@ -1005,6 +1008,7 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
           );
         }
         if (l3Level === "L2" || l3Level === "L3") await pauseAfterSafetyHandoff(chatId);
+        else if (groupRequest && state.pending_choices?.length) await clearPendingChoices(chatId);
         await ctx.reply(l3Copy, { parse_mode: "Markdown" });
         await appendExchange(
           chatId,
@@ -1036,7 +1040,35 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
     }
   }
 
-  if (await handlePendingPlan(ctx, chatId, userText, profile, arm, llm, model, scoutModel)) return;
+  if (groupRequest) {
+    const latest = await readState(chatId);
+    if (latest.coaching_paused) {
+      await ctx.reply("Coaching is paused. Take the time you need. When you're ready to plan again, use /start.");
+      return;
+    }
+    const request = resolveGroupRequest(userText, profile, latest.current_goal);
+    if (request.clarification) {
+      await ctx.reply(request.clarification, { link_preview_options: { is_disabled: true } });
+      await appendExchange(chatId, userText, request.clarification);
+      return;
+    }
+    // Work is awaited outside the chat lock, then checked against the snapshot
+    // before delivery. A newer answer or safety event makes its result stale.
+    scheduleEventSuggestion(ctx, chatId, latest, async () => {
+      const stopTyping = startChatActionLoop(ctx);
+      try {
+        return await timeStage(ctx, "event_discovery", () => findEvents(request.activity, request.location, llm, scoutModel, {
+          time: request.time, ttmStage: profile.ttmStage, verifyUrls: true,
+        }));
+      } finally { stopTyping(); }
+    }, async (deliveredText) => {
+      await appendExchange(chatId, userText, deliveredText);
+      log("requested_group_delivered", { chatId });
+    });
+    return;
+  }
+
+  if (await handlePendingPlan(ctx, chatId, userText, profile, arm)) return;
 
   if (busyReply) {
     await appendExchange(chatId, userText, busyReply);
@@ -1171,7 +1203,7 @@ async function processUserTextCore(ctx, chatId, userText, llm, model, scoutModel
     });
   }
 
-  if (card) await savePlanCard(ctx, chatId, userText, card, cleaned, assistantText, profile, arm, llm, model, scoutModel);
+  if (card) await savePlanCard(ctx, chatId, userText, card, cleaned, assistantText, arm);
 
 }
 
@@ -1198,7 +1230,7 @@ async function invalidatePendingPlan(chatId) {
   await writeState(chatId, state);
 }
 
-async function handlePendingPlan(ctx, chatId, input, profile, arm, llm, model, scoutModel) {
+async function handlePendingPlan(ctx, chatId, input, profile, arm) {
   const state = await readState(chatId);
   if (state.pending_action || state.coaching_paused) return false;
   const now = new Date();
@@ -1231,7 +1263,7 @@ async function handlePendingPlan(ctx, chatId, input, profile, arm, llm, model, s
       return true;
     }
     const card = { ...pending.card, day: sgtDateStamp(new Date(pending.scheduled_iso)) };
-    await savePlanCard(ctx, chatId, input, card, "Here's the plan you chose 🌿", "Here's the plan you chose 🌿", profile, arm, llm, model, scoutModel, pending.scheduled_iso);
+    await savePlanCard(ctx, chatId, input, card, "Here's the plan you chose 🌿", "Here's the plan you chose 🌿", arm, pending.scheduled_iso);
     return true;
   }
   if (accept && state.last_confirmed_proposal?.goal_token === goalToken(state.current_goal) && state.current_goal) {
@@ -1267,7 +1299,7 @@ async function handlePendingPlan(ctx, chatId, input, profile, arm, llm, model, s
     state.last_confirmed_proposal = null;
     await writeState(chatId, state);
     if (draft.status === "offered" && draft.commit_requested) {
-      await savePlanCard(ctx, chatId, input, draft.card, "Here's your updated plan 🌿", "Here's your updated plan 🌿", profile, arm, llm, model, scoutModel, draft.scheduled_iso);
+      await savePlanCard(ctx, chatId, input, draft.card, "Here's your updated plan 🌿", "Here's your updated plan 🌿", arm, draft.scheduled_iso);
     } else await tell(planQuestion(draft, now));
     recordTiming(ctx, "planning_direct", 0, { status: draft.status });
     return true;
@@ -1281,7 +1313,7 @@ async function handlePendingPlan(ctx, chatId, input, profile, arm, llm, model, s
   return false;
 }
 
-async function savePlanCard(ctx, chatId, userText, card, cleaned, assistantText, profile, arm, llm, model, scoutModel, scheduledOverride = null) {
+async function savePlanCard(ctx, chatId, userText, card, cleaned, assistantText, arm, scheduledOverride = null) {
   if (scheduledOverride) card = { ...card, day: sgtDateStamp(new Date(scheduledOverride)) };
   const pending = makePendingPlan(card, { status: "collecting", commitRequested: true });
   const scheduled = scheduledOverride ? new Date(scheduledOverride) : pending.scheduled_iso ? new Date(pending.scheduled_iso) : null;
@@ -1351,21 +1383,7 @@ async function savePlanCard(ctx, chatId, userText, card, cleaned, assistantText,
   }
 
   const goal = (await readState(chatId)).current_goal;
-  if (!await deliverSavedCalendar(ctx, chatId, goal)) return;
-
-  // HPB/OnePA event suggestion (Plan 026) — fires after Week Card delivery.
-  // Uses a web-search-capable scout model; silently skipped if unavailable.
-  scheduleEventSuggestion(ctx, chatId, await readState(chatId),
-    () => timeStage(ctx, "event_discovery", () => findEvents(card.activity, card.location, llm, scoutModel, {
-      time: card.time,
-      ttmStage: profile.ttmStage,
-      verifyUrls: true,
-    })),
-    () => log("event_suggestion_sent", { chatId, activity: card.activity, location: card.location }),
-  );
-
-  // Fit choices live on the plan document. An optional scout response must
-  // not bury the core interaction beneath another confidence questionnaire.
+  await deliverSavedCalendar(ctx, chatId, goal);
 }
 
 // Shared handler for confidence-ruler response (used by BTN taps and text replies).
@@ -1475,6 +1493,10 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
     const state = await readState(ctx.chat.id);
     await ctx.reply(START_MESSAGE, { reply_markup: START_MENU(Boolean(state.current_goal)) });
   });
+
+  stateCommand("groups", ctx => processUserTextInner(ctx, ctx.chat.id, ctx.message.text, llm, model, scoutModel, safetyModel, toolMode, features));
+
+  bot.command("help", ctx => ctx.reply("/plan — View your plan\n/groups — Find an activity with company, e.g. /groups walking in Bedok\n/profile — Update your details\n/start — Plan your week"));
 
   stateCommand("plan", async (ctx) => {
     await ensureChat(ctx.chat.id);
