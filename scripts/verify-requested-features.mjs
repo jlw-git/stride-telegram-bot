@@ -3,6 +3,7 @@
 // Profiles, model replies, Telegram transport and URL checks stay in memory.
 import assert from "node:assert/strict";
 import { Bot } from "grammy";
+import { goalToken } from "../planPresentation.js";
 import { registerHandlers } from "../app.js";
 import { setStorage } from "../storage.js";
 import {
@@ -119,6 +120,7 @@ const snapshot = (state) => ({
   goal: state.current_goal, pending: state.pending_action, choices: state.pending_choices,
   turn: state.pick_turn, pivot: state.pending_pivot, paused: state.coaching_paused,
 });
+const help = (goal, action) => `planhelp:${goalToken(goal)}:${action}`;
 let passed = 0;
 const failures = [];
 async function check(name, test) {
@@ -272,6 +274,131 @@ try {
     assert.deepEqual(await readUserProfile(chatId), profile);
   });
 
+  await check("calendar help open/close preserves a pending profile edit and returns to the same saved plan in place", async () => {
+    const { chatId, goal } = await fixture({ pending: "edit_location" });
+    const before = await readState(chatId);
+    const profile = await readUserProfile(chatId);
+    const ledger = await getLedgerEntries(chatId);
+    await message(chatId, "/plan");
+    assert.ok(keyboard(payload("sendMessage")).some(button => button.callback_data === help(goal, "open")));
+    sends = [];
+    await tap(chatId, help(goal, "open"));
+    assert.deepEqual(texts(), []);
+    assert.match(payload("editMessageText")?.text ?? "", /import/);
+    assert.ok(keyboard(payload("editMessageText")).some(button => button.callback_data === help(goal, "file")));
+    assert.ok(keyboard(payload("editMessageText")).some(button => button.callback_data === help(goal, "close")));
+    await tap(chatId, help(goal, "close"));
+    assert.deepEqual(texts(), []);
+    assert.match(payload("editMessageText")?.text ?? "", /Saved in Stride/);
+    assert.deepEqual(await readState(chatId), before);
+    assert.deepEqual(await readUserProfile(chatId), profile);
+    assert.deepEqual(await getLedgerEntries(chatId), ledger);
+    assert.equal(modelCalls.length, 0);
+  });
+
+  await check("/calendar provides read-only help and requested resend preserves pending edits, goal, ledger and confidence", async () => {
+    const { chatId, goal } = await fixture({ pending: "await_plan_time" });
+    await setPendingChoices(chatId, ["Tuesday", "Thursday"]);
+    const before = await readState(chatId);
+    const ledger = await getLedgerEntries(chatId);
+    await message(chatId, "/calendar");
+    assert.match(texts().at(-1) ?? "", /import/);
+    assert.deepEqual(await readState(chatId), before);
+    sends = [];
+    await tap(chatId, help(goal, "file"));
+    assert.equal(successful("sendDocument").length, 1);
+    assert.doesNotMatch(payload("sendDocument").caption, /Does this feel doable\?/);
+    assert.ok(!keyboard(payload("sendDocument")).some(button => button.callback_data?.startsWith("conf:")));
+    assert.deepEqual(await readState(chatId), before);
+    assert.deepEqual(await getLedgerEntries(chatId), ledger);
+    assert.equal(modelCalls.length, 0);
+  });
+
+  await check("stale calendar-help actions cannot edit or resend the replacement plan", async () => {
+    const { chatId, goal } = await fixture({ pending: "edit_name" });
+    await setCurrentGoal(chatId, { ...goal, card_sent_at: new Date(Date.parse(goal.card_sent_at) + 1).toISOString(), activity: "20-min yoga" });
+    const before = await readState(chatId);
+    const ledger = await getLedgerEntries(chatId);
+    for (const action of ["open", "close", "file"]) await tap(chatId, help(goal, action));
+    assert.equal(successful("sendDocument").length, 0);
+    assert.equal(successful("editMessageText").length, 0);
+    assert.equal(successful("answerCallbackQuery").length, 3);
+    assert.deepEqual(await readState(chatId), before);
+    assert.deepEqual(await getLedgerEntries(chatId), ledger);
+  });
+
+  await check("requested calendar delivery failure preserves the saved goal and pending answer with useful recovery", async () => {
+    const { chatId, goal } = await fixture({ pending: "await_confidence" });
+    goal.calendar_delivery = "failed";
+    await setCurrentGoal(chatId, goal);
+    const before = await readState(chatId);
+    const ledger = await getLedgerEntries(chatId);
+    fault = (method) => method === "sendDocument" ? { error_code: 400, description: "Bad Request: synthetic attachment unavailable" } : null;
+    await tap(chatId, help(goal, "file"));
+    assert.equal(successful("sendDocument").length, 0);
+    assert.equal(texts().length, 1);
+    assert.match(texts()[0], /try|again|calendar|file/i);
+    assert.deepEqual(await readState(chatId), before);
+    assert.deepEqual(await getLedgerEntries(chatId), ledger);
+  });
+
+  await check("requested resend repairs only undelivered calendar metadata without another fit check or commitment", async () => {
+    for (const delivery of ["failed", "pending"]) {
+      const { chatId, goal } = await fixture({ pending: "edit_location" });
+      goal.calendar_delivery = delivery;
+      await setCurrentGoal(chatId, goal);
+      await setPendingChoices(chatId, ["Bedok", "Tampines"]);
+      const before = await readState(chatId);
+      const ledger = await getLedgerEntries(chatId);
+      sends = [];
+      await tap(chatId, help(goal, "file"));
+      assert.equal(successful("sendDocument").length, 1);
+      assert.doesNotMatch(payload("sendDocument").caption, /Does this feel doable\?/);
+      assert.ok(!keyboard(payload("sendDocument")).some(button => button.callback_data?.startsWith("conf:")));
+      const expected = structuredClone(before);
+      expected.current_goal.calendar_delivery = "sent";
+      delete expected.current_goal.calendar_preface;
+      assert.deepEqual(await readState(chatId), expected);
+      assert.deepEqual(await getLedgerEntries(chatId), ledger);
+    }
+  });
+
+  await check("empty calendar help makes no invented plan, file or pending interaction", async () => {
+    const { chatId } = await fixture({ plan: false, pending: "edit_name" });
+    const before = await readState(chatId);
+    await message(chatId, "/calendar");
+    assert.equal(texts().length, 1);
+    assert.match(texts()[0], /no plan|save.*plan|plan.*first/i);
+    assert.equal(successful("sendDocument").length, 0);
+    assert.deepEqual(await readState(chatId), before);
+    assert.equal(modelCalls.length, 0);
+  });
+
+  await check("/help makes group discovery and calendar help findable without consuming a pending answer", async () => {
+    const { chatId } = await fixture({ pending: "edit_interests" });
+    const before = await readState(chatId);
+    await message(chatId, "/help");
+    assert.match(texts().join("\n"), /\/groups/);
+    assert.match(texts().join("\n"), /\/calendar/);
+    assert.deepEqual(await readState(chatId), before);
+    assert.equal(modelCalls.length, 0);
+  });
+
+  await check("repeated file requests keep the same event, reminder and safety pause", async () => {
+    const { chatId, goal } = await fixture();
+    const before = { ...await readState(chatId), coaching_paused: true };
+    await writeState(chatId, before);
+    await message(chatId, "/calendar");
+    for (let n = 0; n < 2; n++) {
+      await tap(chatId, help(goal, "file"));
+      const ics = new TextDecoder().decode(await payload("sendDocument").document.toRaw());
+      assert.ok(ics.includes("UID:stride-" + Date.parse(goal.scheduled_iso) + "@stride.local"));
+      assert.ok(ics.includes("TRIGGER:-PT30M"));
+    }
+    assert.deepEqual(await readState(chatId), before);
+    assert.equal((await getLedgerEntries(chatId)).length, 1);
+    assert.equal(modelCalls.length, 0);
+  });
 } finally {
   globalThis.fetch = originalFetch;
   console.warn = originalWarn;

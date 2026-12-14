@@ -1186,3 +1186,7 @@ Use Gemini 3.5 Flash Lite for coaching and background writing, GPT-6.1 Terra for
 ### DT47. Request-only group discovery
 
 Run group discovery only when explicitly requested by command or conversational intent. Do not start it on calendar delivery. Recheck the coaching pause and request state before delivering a delayed result.
+
+### DT48. Calendar help and user-requested resend
+
+Offer calendar help from /calendar and an eligible saved plan. Accept file requests only for the matching goal. Keep the existing calendar event, avoid a new fit check, and preserve pending conversations during retries.

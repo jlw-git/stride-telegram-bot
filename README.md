@@ -29,6 +29,7 @@ fixes and verification limits.
 
 ## Commands
 
+- `/calendar` — see how to import the saved calendar file or request another copy.
 - `/groups walking in Bedok` — request a nearby group. You can also ask in a regular message.
 
 - `/start` — welcome and direct planning action; preserves your profile and saved plan

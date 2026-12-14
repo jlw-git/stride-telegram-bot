@@ -39,7 +39,7 @@ import {
 import { buildSystemPrompt } from "./prompts.js";
 import { buildIcs, nextOccurrence, resolveDurationMinutes } from "./weekCard.js";
 import { sgtDateStamp } from "./singaporeTime.js";
-import { formatPlan, planCaption, goalToken, confidenceKeyboard, planKeyboard, escapeHtml } from "./planPresentation.js";
+import { formatPlan, planCaption, goalToken, confidenceKeyboard, planKeyboard, escapeHtml, formatCalendarHelp, calendarHelpKeyboard } from "./planPresentation.js";
 import { COACH_TOOLS } from "./coachTools.js";
 import { triggers as crisisTriggers, CRISIS_RESPONSE, medicalEmergency, MEDICAL_RESPONSE } from "./crisisFilter.js";
 import { classify, safetyResponse, SAFETY_FALLBACK_COPY, classifyCheckin, classifyTrajectory } from "./safetyClassifier.js";
@@ -307,7 +307,7 @@ const AUTOREPORT_MENU = () =>
 const START_MESSAGE =
   "One small plan. A little more movement. 🌿\n\n" +
   "I'm Stride. We'll find an activity that fits your week, choose a time, and make it easier if plans change.\n\n" +
-  "Start below, or tell me what's on your mind. Your saved plan is always at /plan.";
+  "Start below, or tell me what's on your mind. Your saved plan is always at /plan. Use /help for more options.";
 
 const START_MENU = (hasPlan = false) => {
   const kb = new InlineKeyboard();
@@ -315,7 +315,33 @@ const START_MENU = (hasPlan = false) => {
   return kb.text("Plan my week", "plan_start");
 };
 
-async function showCurrentPlan(ctx, chatId) {
+async function presentDetail(ctx, text, options, edit = false) {
+  const opts = { ...options, link_preview_options: { is_disabled: true } };
+  if (edit) {
+    try {
+      if (ctx.callbackQuery?.message?.caption !== undefined) {
+        const { link_preview_options, ...captionOptions } = opts;
+        await ctx.editMessageCaption({ caption: text, ...captionOptions });
+      } else {
+        await ctx.editMessageText(text, opts);
+      }
+      return;
+    } catch (err) {
+      if (err?.error_code === 400 && /message is not modified/i.test(err.description ?? "")) return;
+      log("detail_edit_failed", { chatId: ctx.chat.id });
+    }
+  }
+  await ctx.reply(text, opts);
+}
+
+async function showCalendarHelp(ctx, chatId, { edit = false } = {}) {
+  const { current_goal: goal } = await readState(chatId);
+  await presentDetail(ctx, formatCalendarHelp(goal), {
+    parse_mode: "HTML", reply_markup: calendarHelpKeyboard(goal),
+  }, edit);
+}
+
+async function showCurrentPlan(ctx, chatId, { edit = false } = {}) {
   const state = await readState(chatId);
   const goal = state.current_goal;
   if (!goal) {
@@ -324,11 +350,11 @@ async function showCurrentPlan(ctx, chatId) {
     });
     return;
   }
-  await ctx.reply(formatPlan(goal, { status: goal.completed ? "Completed · your last step" : "Saved in Stride" }) +
+  await presentDetail(ctx, formatPlan(goal, { status: goal.completed ? "Completed · your last step" : "Saved in Stride" }) +
     (["failed", "pending"].includes(goal.calendar_delivery) && !goal.completed ? "\n\nCalendar not delivered. Retry below." : ""), {
     parse_mode: "HTML",
     reply_markup: planKeyboard(goal),
-  });
+  }, edit);
 }
 
 // Split long tokens too, without splitting an HTML entity or Unicode code point.
@@ -375,9 +401,9 @@ async function recordGoalCompleted(ctx, chatId, goal, arm, userText, source) {
 
 // Delivery can be retried without creating another goal, ledger entry or date.
 // Called under the chat lock. A retry does not interrupt a profile/edit flow.
-async function deliverSavedCalendar(ctx, chatId, goal) {
+async function deliverSavedCalendar(ctx, chatId, goal, { requested = false } = {}) {
   const state = await readState(chatId);
-  const askFit = !state.pending_action || state.pending_action === "await_confidence";
+  const askFit = !requested && (!state.pending_action || state.pending_action === "await_confidence");
   try {
     const ics = buildIcs(goal, { start: new Date(goal.scheduled_iso) });
     if (!ics) throw new Error("Invalid saved calendar details");
@@ -388,6 +414,10 @@ async function deliverSavedCalendar(ctx, chatId, goal) {
       ...(askFit ? { reply_markup: confidenceKeyboard(goal) } : {}),
     });
   } catch (err) {
+    if (requested) {
+      await ctx.reply("I couldn't send the calendar file. Try /calendar again when you're ready. Your saved plan is still at /plan.");
+      return false;
+    }
     const fresh = await readState(chatId);
     fresh.current_goal.calendar_delivery = "failed";
     await writeState(chatId, fresh);
@@ -396,6 +426,16 @@ async function deliverSavedCalendar(ctx, chatId, goal) {
       reply_markup: planKeyboard(fresh.current_goal),
     });
     return false;
+  }
+  if (requested) {
+    if (["failed", "pending"].includes(goal.calendar_delivery)) {
+      const delivered = await readState(chatId);
+      if (goalToken(delivered.current_goal) !== goalToken(goal)) return true;
+      delivered.current_goal.calendar_delivery = "sent";
+      delete delivered.current_goal.calendar_preface;
+      await writeState(chatId, delivered);
+    }
+    return true;
   }
   const fresh = await readState(chatId);
   fresh.current_goal.calendar_delivery = "sent";
@@ -1496,7 +1536,30 @@ export function registerHandlers(bot, llm, model, allowList, scoutModel, safetyM
 
   stateCommand("groups", ctx => processUserTextInner(ctx, ctx.chat.id, ctx.message.text, llm, model, scoutModel, safetyModel, toolMode, features));
 
-  bot.command("help", ctx => ctx.reply("/plan — View your plan\n/groups — Find an activity with company, e.g. /groups walking in Bedok\n/profile — Update your details\n/start — Plan your week"));
+  bot.command("help", ctx => ctx.reply("/plan — View your plan\n/groups — Find an activity with company, e.g. /groups walking in Bedok\n/calendar — Get calendar help or the file\n/profile — Update your details\n/start — Plan your week"));
+
+  stateCommand("calendar", async (ctx) => {
+    await ensureChat(ctx.chat.id);
+    await showCalendarHelp(ctx, ctx.chat.id);
+  });
+
+  stateCallback(/^planhelp:([^:]+):(open|close|file)$/, async (ctx) => {
+    const [, token, action] = ctx.match;
+    const chatId = ctx.chat.id;
+    const { current_goal: goal } = await readState(chatId);
+    if (!goal || goalToken(goal) !== token) {
+      await ctx.answerCallbackQuery({ text: "This plan has changed. Open /plan for the latest.", show_alert: false });
+      return;
+    }
+    await ctx.answerCallbackQuery().catch(() => {});
+    if (action === "file") {
+      await deliverSavedCalendar(ctx, chatId, goal, { requested: true });
+    } else if (action === "close") {
+      await showCurrentPlan(ctx, chatId, { edit: true });
+    } else {
+      await showCalendarHelp(ctx, chatId, { edit: true });
+    }
+  });
 
   stateCommand("plan", async (ctx) => {
     await ensureChat(ctx.chat.id);

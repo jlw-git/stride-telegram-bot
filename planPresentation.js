@@ -129,6 +129,36 @@ export function planKeyboard(goal) {
   const scheduled = typeof goal.scheduled_iso === "string" ? Date.parse(goal.scheduled_iso) : NaN;
   if (Number.isFinite(scheduled) && scheduled <= Date.now()) {
     keyboard.row().text("I did it", `plan:${token}:done`);
+  } else if (Number.isFinite(scheduled)) {
+    keyboard.row().text("Calendar help", `planhelp:${token}:open`);
   }
   return keyboard;
+}
+
+/** A read-only explanation: receiving an ICS file never implies an import. */
+export function formatCalendarHelp(goal) {
+  if (!goal) return "No plan is saved yet. Use /plan to choose your next step. When you save a plan, Stride can send a calendar file for you to import.";
+  const plan = formatPlan(goal, {
+    status: goal.completed ? "Completed · your last step" : "Saved in Stride",
+  });
+  const scheduled = typeof goal.scheduled_iso === "string" ? Date.parse(goal.scheduled_iso) : NaN;
+  if (!Number.isFinite(scheduled)) {
+    return `${plan}\n\nConfirm the day and time with /plan before requesting a calendar file.`;
+  }
+  const delivery = ["failed", "pending"].includes(goal.calendar_delivery)
+    ? "The calendar file has not been delivered. Request it below."
+    : "The plan is separate from your calendar.";
+  return `${plan}\n\n${delivery}\nOpen the file and import it for a reminder 30 minutes before the activity.`;
+}
+
+/** Optional detail gets its own controls; it never replaces a saved goal. */
+export function calendarHelpKeyboard(goal) {
+  const keyboard = new InlineKeyboard();
+  const token = goalToken(goal);
+  if (!token) return keyboard.text("View my plan", "plan_view");
+  const scheduled = typeof goal.scheduled_iso === "string" ? Date.parse(goal.scheduled_iso) : NaN;
+  if (Number.isFinite(scheduled)) {
+    keyboard.text("Get calendar file", `planhelp:${token}:file`).row();
+  }
+  return keyboard.text("Back to plan", `planhelp:${token}:close`);
 }

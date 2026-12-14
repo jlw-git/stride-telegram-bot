@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { formatPlan, planCaption, goalToken, confidenceKeyboard, planKeyboard } from "../planPresentation.js";
+import { formatPlan, planCaption, goalToken, confidenceKeyboard, planKeyboard, formatCalendarHelp, calendarHelpKeyboard } from "../planPresentation.js";
 
 let passed = 0;
 function check(name, test) {
@@ -84,7 +84,7 @@ check("confidence controls are full width, bounded, and bound to goal version", 
 check("completion control appears only for due uncompleted plans", () => {
   const future = { ...card, scheduled_iso: new Date(Date.now() + 86400000).toISOString() };
   const due = { ...card, scheduled_iso: new Date(Date.now() - 1000).toISOString() };
-  assert.deepEqual(labels(planKeyboard(future)), [["Change time"], ["Make it easier"]]);
+  assert.deepEqual(labels(planKeyboard(future)), [["Change time"], ["Make it easier"], ["Calendar help"]]);
   assert.deepEqual(labels(planKeyboard(due)), [["Change time"], ["Make it easier"], ["I did it"]]);
   assert.deepEqual(labels(planKeyboard({ ...due, completed: true })), [["Plan my week"]]);
   assert.deepEqual(labels(planKeyboard({ ...card, scheduled_iso: "invalid" })), [["Change time"], ["Make it easier"]]);
@@ -93,6 +93,54 @@ check("completion control appears only for due uncompleted plans", () => {
 check("goals without an identity never receive unbound plan actions", () => {
   assert.equal(confidenceKeyboard({}).inline_keyboard.flat().length, 0);
   assert.equal(planKeyboard({}).inline_keyboard.flat().length, 0);
+});
+check("calendar disclosure only fills a free slot on an eligible future plan", () => {
+  const future = { ...card, scheduled_iso: new Date(Date.now() + 86400000).toISOString() };
+  const due = { ...card, scheduled_iso: new Date(Date.now() - 1000).toISOString() };
+  const open = planKeyboard(future).inline_keyboard.flat().find((button) => button.text === "Calendar help");
+  assert.equal(open.callback_data, `planhelp:${goalToken(future)}:open`);
+  for (const delivery of ["failed", "pending"]) {
+    assert.deepEqual(labels(planKeyboard({ ...future, calendar_delivery: delivery })), [["Retry calendar"], ["Change time"], ["Make it easier"]]);
+    assert.deepEqual(labels(planKeyboard({ ...due, calendar_delivery: delivery })), [["Retry calendar"], ["Change time"], ["I did it"]]);
+  }
+  for (const goal of [due, { ...future, completed: true }, { ...future, scheduled_iso: "" }, { ...future, scheduled_iso: "invalid" }]) {
+    assert.ok(!labels(planKeyboard(goal)).flat().includes("Calendar help"));
+  }
+});
+check("calendar help retains plan context and distinguishes saved, completed and undelivered states", () => {
+  const help = formatCalendarHelp(card);
+  for (const phrase of ["Saved in Stride", "15-min walk", "9 Sep", "Near Bedok", "separate from your calendar", "import", "30 minutes"]) assert.ok(help.includes(phrase), phrase);
+  assert.match(formatCalendarHelp({ ...card, completed: true }), /^Completed · your last step/);
+  for (const calendar_delivery of ["failed", "pending"]) assert.match(formatCalendarHelp({ ...card, calendar_delivery }), /has not been delivered/);
+  assert.match(formatCalendarHelp(), /No plan is saved yet/);
+  assert.match(formatCalendarHelp({ ...card, scheduled_iso: "invalid" }), /Confirm the day and time/);
+  assert.doesNotMatch(formatCalendarHelp({ ...card, scheduled_iso: "invalid" }), /Request it below|Open the file/);
+  assert.doesNotMatch(help, /added to your calendar|Does this feel doable/);
+});
+check("calendar help escapes fields, stays concise and never changes the input", () => {
+  const hostile = Object.freeze({ ...card, activity: "<script> & walk", location: 'A < B & "C"', benefit: "a ".repeat(1000) });
+  const before = JSON.stringify(hostile);
+  const help = formatCalendarHelp(hostile);
+  assert.match(help, /&lt;script&gt; &amp; walk/);
+  assert.match(help, /A &lt; B &amp; &quot;C&quot;/);
+  assert.ok(words(help) <= 80, `${words(help)} words`);
+  for (const calendar_delivery of ["sent", "failed", "pending"]) {
+    const oversized = { ...card, ...Object.fromEntries(["activity", "duration", "day", "time", "location", "benefit"].map((key) => [key, "word ".repeat(1000)])) };
+    assert.ok(words(formatCalendarHelp({ ...oversized, calendar_delivery })) <= 80);
+  }
+  assert.equal(JSON.stringify(hostile), before);
+});
+check("expanded help has bounded versioned controls", () => {
+  const future = { ...card, scheduled_iso: new Date(Date.now() + 86400000).toISOString() };
+  assert.deepEqual(labels(calendarHelpKeyboard(future)), [["Get calendar file"], ["Back to plan"]]);
+  assert.deepEqual(calendarHelpKeyboard(future).inline_keyboard.flat().map((button) => button.callback_data), ["file", "close"].map((action) => `planhelp:${goalToken(future)}:${action}`));
+  assert.deepEqual(labels(calendarHelpKeyboard({ ...card, scheduled_iso: "invalid" })), [["Back to plan"]]);
+  assert.deepEqual(labels(calendarHelpKeyboard()), [["View my plan"]]);
+  for (const goal of [future, { ...future, completed: true }, { ...future, calendar_delivery: "failed" }, undefined]) {
+    const buttons = calendarHelpKeyboard(goal).inline_keyboard.flat();
+    assert.ok(buttons.length <= 3);
+    for (const button of buttons) assert.ok(Buffer.byteLength(button.callback_data) <= 64);
+  }
 });
 
 console.log(`\n${passed} plan presentation checks passed.`);

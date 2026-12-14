@@ -305,7 +305,7 @@ Archive maintenance retains access to the complete history (DT42).
 
 ### 5.4 Add to Calendar (.ics)
 
-The Week Card produces a `.ics` file attached to the Telegram message after the formatted card. Includes event title, day/time (assumed SGT, D28), location, benefit as description, and a 30-min `VALARM` reminder. One file per Week Card. (D7)
+The Week Card produces a `.ics` file attached to the Telegram message after the formatted card. Includes event title, day/time (assumed SGT, D28), location, benefit as description, and a 30-min `VALARM` reminder. One calendar event per Week Card. /calendar explains import and lets the user request the saved file again using its original event ID, schedule and reminder. Resending preserves the coaching pause, pending edits, ledger and confidence. (D7)
 
 **Reliability contract (DT38):** resolve calendar times explicitly in Singapore
 time, independent of server timezone. A named weekday means its next future

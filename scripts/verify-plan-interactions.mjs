@@ -154,7 +154,7 @@ try {
     assert.match(saved.output.at(-1).text, /30-min evening walk/);
     assert.match(saved.output.at(-1).text, /Near Bedok/);
     assert.equal(saved.output.at(-1).options.parse_mode, "HTML");
-    assert.deepEqual(keyboardLabels(saved), [["Change time"], ["Make it easier"]]);
+    assert.deepEqual(keyboardLabels(saved), [["Change time"], ["Make it easier"], ["Calendar help"]]);
     assert.deepEqual((await readState(chatId)).current_goal, goal);
     assert.deepEqual(await readState(chatId), before);
     assert.equal(llmCalls.length, 0);
