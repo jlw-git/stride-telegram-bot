@@ -21,6 +21,7 @@
 // Pick a working web-search model with: node scripts/verify-event-scout.mjs
 
 import { readRunningCache } from "./chatStore.js";
+import { SGT_OFFSET_MS, sgtDateStamp } from "./singaporeTime.js";
 import { getClubsNear } from "./clubs.js";
 import { callWithRetry } from "./llmRetry.js";
 
@@ -40,6 +41,17 @@ function detectActivityType(activity) {
 const RACE_WINDOW_DAYS = 60;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+function requestedArea(location) {
+  const area = String(location || "").trim().replace(/^(?:near|around|in|at)\s+/i, "");
+  return /^(home|singapore)$/i.test(area) ? "" : area;
+}
+
+function matchesArea(event, area) {
+  if (!area) return true;
+  const place = (event.location || "") + " " + (event.name || "");
+  return place.toLowerCase().includes(area.toLowerCase());
+}
+
 // --- Gather: cache sources (races + clubs) ---------------------------------
 
 // Returns structured candidates from the local cache for running/walking.
@@ -50,11 +62,12 @@ export async function gatherCacheCandidates(activity, location) {
   if (!type) return [];
 
   const out = [];
+  const area = requestedArea(location);
 
   if (type === "running") {
     const cache = await readRunningCache();
     for (const e of cache?.events ?? []) {
-      if (!e?.date) continue;
+      if (!e?.date || !matchesArea(e, area)) continue;
       const ms = new Date(e.date).getTime();
       if (Number.isNaN(ms)) continue;
       out.push({
@@ -70,7 +83,6 @@ export async function gatherCacheCandidates(activity, location) {
     }
   }
 
-  const area = location && location.toLowerCase() !== "home" ? location : null;
   const emoji = type === "walking" ? "🚶" : "🏃";
   for (const club of getClubsNear(type, area)) {
     out.push({
@@ -91,18 +103,31 @@ export async function gatherCacheCandidates(activity, location) {
 // --- Gather: LLM source ----------------------------------------------------
 
 const SCOUT_SYSTEM = `You are a Singapore group fitness event finder.
-Find 1-3 specific upcoming group fitness or wellness events in Singapore that match the activity type and area provided.
+Find 1-3 specific upcoming group fitness or wellness events in Singapore that match the activity type and area provided. Include the verified neighbourhood in each venue line. Omit events outside the requested area.
 
 Search these sources: HPB (hpb.gov.sg), ActiveSG (myactivesg.com), OnePA (onepa.gov.sg), PA Sports.
 
 Reply using ONLY this format — no preamble, no explanation:
 🏃 [Event name]
-📅 [Date and time]
+📅 [Start in Singapore time, YYYY-MM-DD HH:mm using 24-hour time, or a verified recurring schedule such as Every Sunday at 8am]
 📍 [Venue name]
 🔗 [Direct URL]
 
 Separate multiple events with a blank line.
 If no relevant upcoming events exist, reply with exactly: NO_EVENTS`;
+
+// Keep recurring groups eligible. A one-off event must have a verifiable
+// start, even if the provider returns a free-form date instead of ISO.
+function scoutStart(schedule) {
+  const iso = schedule.match(/^(\d{4}-\d\d-\d\d)[ T]([01]\d|2[0-3]):([0-5]\d)(?:\s*SGT)?$/i);
+  if (iso) {
+    const start = new Date(iso[1] + "T" + iso[2] + ":" + iso[3] + ":00+08:00");
+    return sgtDateStamp(start) === iso[1] ? start.getTime() : NaN;
+  }
+  if (/\b\d{4}\b|\d[\/.-]\d/.test(schedule)) return NaN;
+  const recurring = /\b(?:every|weekly|weekdays?|weekends?|monthly|daily|mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|sundays)\b/i;
+  return recurring.test(schedule) ? null : NaN;
+}
 
 // Parse the emoji-formatted scout reply into structured candidates. Tolerant of
 // ordering and missing optional lines; requires a name line and a 🔗 url.
@@ -125,12 +150,13 @@ export function parseLlmEvents(text) {
     const name = nameLine.replace(/^[^\p{L}\p{N}]+/u, "").trim();
     const emojiMatch = nameLine.match(/^(\p{Emoji_Presentation}|\p{Extended_Pictographic})/u);
     const dateStr = after("📅") || "Date TBC";
-    const ms = Date.parse(dateStr);
+    const ms = scoutStart(dateStr);
+    if (Number.isNaN(ms)) continue;
 
     out.push({
       source: "llm",
       name,
-      dateMs: Number.isNaN(ms) ? null : ms,
+      dateMs: ms,
       dateStr,
       location: after("📍") || "Singapore",
       timeText: dateStr,
@@ -142,8 +168,9 @@ export function parseLlmEvents(text) {
 }
 
 async function gatherLlmCandidates(activity, location, llm, scoutModel) {
-  const area = location && location.toLowerCase() !== "home" ? location : "Singapore";
-  const query = `Upcoming group ${activity} events in ${area}, Singapore`;
+  const area = requestedArea(location) || "Singapore";
+  const localNow = new Date(Date.now() + SGT_OFFSET_MS).toISOString().slice(0, 16).replace("T", " ");
+  const query = `Group ${activity} events in ${area}, Singapore starting after ${localNow} SGT. Include the year and start time for one-off events.`;
   try {
     const completion = await callWithRetry(
       llm,
@@ -174,7 +201,7 @@ export function filterValid(cands, nowMs, cutoffMs) {
   return cands.filter((c) => {
     if (!c || !c.name || !c.url) return false;
     if (!/^https?:\/\//i.test(c.url)) return false;
-    if (c.dateMs != null && (c.dateMs < nowMs || c.dateMs > cutoffMs)) return false;
+    if (c.dateMs != null && (c.dateMs <= nowMs || c.dateMs > cutoffMs)) return false;
     return true;
   });
 }
@@ -310,30 +337,20 @@ export async function findEvents(activity, location, llm, scoutModel, opts = {})
     confidence: opts.confidence,
   };
 
-  // Cache first (Plan 027) — cheap, works even when the scout is off.
-  let candidates = await gatherCacheCandidates(activity, location);
-
-  // LLM scout only on a cache miss — preserves the Plan 027 cost profile.
-  if (candidates.length === 0 && llm && scoutModel && scoutModel !== "off") {
-    candidates = await gatherLlmCandidates(activity, location, llm, scoutModel);
+  async function bestResult(candidates) {
+    const valid = filterValid(candidates, nowMs, cutoffMs);
+    const unique = dedupeCandidates(valid);
+    const available = opts.verifyUrls ? await verifyUrlsLive(unique, opts.fetcher) : unique;
+    for (const candidate of rankCandidates(available, ctx)) {
+      const formatted = formatEvent(candidate);
+      if (formatted) return formatted;
+    }
+    return null;
   }
 
-  if (candidates.length === 0) return null;
-
-  const valid = filterValid(candidates, nowMs, cutoffMs);
-  let deduped = dedupeCandidates(valid);
-  if (deduped.length === 0) return null;
-
-  // Live URL re-fetch (Plan 044) — drop dead links before ranking. Gated to keep
-  // the cache path zero-latency by default; the bot enables it for the scout.
-  if (opts.verifyUrls) {
-    deduped = await verifyUrlsLive(deduped, opts.fetcher);
-    if (deduped.length === 0) return null;
-  }
-
-  for (const candidate of rankCandidates(deduped, ctx)) {
-    const formatted = formatEvent(candidate);
-    if (formatted) return formatted;
-  }
-  return null;
+  const cached = await bestResult(await gatherCacheCandidates(activity, location));
+  if (cached || !llm || !scoutModel || scoutModel === "off") return cached;
+  const results = await gatherLlmCandidates(activity, location, llm, scoutModel);
+  const area = requestedArea(location);
+  return bestResult(results.filter(candidate => matchesArea(candidate, area)));
 }

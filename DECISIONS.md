@@ -1190,3 +1190,7 @@ Run group discovery only when explicitly requested by command or conversational 
 ### DT48. Calendar help and user-requested resend
 
 Offer calendar help from /calendar and an eligible saved plan. Accept file requests only for the matching goal. Keep the existing calendar event, avoid a new fit check, and preserve pending conversations during retries.
+
+### DT49. Telegram demo readiness
+
+List the six everyday commands in Telegram and keep the destructive reset command out of the menu. Gemini 3.5 Flash Lite rejects disabled reasoning with HTTP 400. Send coaching turns directly with low reasoning and latency routing. A club with an unspecified meeting area cannot satisfy a neighbourhood request. Skip unrelated areas and expired cache entries before deciding whether to search. Use Singapore time to filter event starts and skip ambiguous one-off dates. Repeat the Plan 068 checks when switching models.

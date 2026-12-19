@@ -85,13 +85,12 @@ export function getClubsByType(type) {
 }
 
 // Return clubs whose areas overlap with a given neighbourhood string.
-// Falls back to all clubs of that type if no area match.
+// An unrelated club must not suppress a requested neighbourhood search.
 export function getClubsNear(type, neighbourhood) {
   const all = getClubsByType(type);
   if (!neighbourhood) return all;
   const loc = neighbourhood.toLowerCase();
-  const nearby = all.filter((c) =>
+  return all.filter((c) =>
     c.areas.some((a) => a.toLowerCase().includes(loc) || loc.includes(a.toLowerCase())),
   );
-  return nearby.length > 0 ? nearby : all;
 }

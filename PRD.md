@@ -108,6 +108,8 @@ Frameworks explain design choices; their presence does not establish effectivene
 
 **P0 — this iteration:** concise value-led welcome with a start action; a readable plan with activity and schedule first; one calendar attachment with confidence choices integrated; `/plan` retrieves the saved plan and offers context-appropriate change, easier-plan, and completion actions. Free text always works. Actions from replaced plans must be rejected without changing the new plan. Completed outcomes cannot be counted twice by repeated button taps. Existing safety routing remains intact.
 
+The Telegram menu exposes /start, /plan, /groups, /calendar, /profile and /help. Profile deletion requires typing /reset.
+
 **P0 — verification:** exercise new-user onboarding, returning-user plan retrieval, confirmed plan delivery, low confidence, a changed schedule, completion, stale buttons, and no saved plan using synthetic fixtures. State explicitly whether live Telegram delivery has been tested. No claim of higher real-world follow-through from offline tests.
 
 **Next, before outcome measurement:** stable goal IDs and explicit supersession; distinguish full completion, smaller-version completion, non-completion, and unknown; avoid counting unscheduled pivot offers as commitments. Add user-controlled pause/resume and reminder timing, then remove unnecessary setup questions based on observed friction. These are requirements, not features claimed as shipped here.
@@ -469,7 +471,7 @@ Stride is a **rules-shaped LLM coach**: the conversation voice and reasoning are
 | Safety Layer 2 classifier (7-category taxonomy → L0–L3) | `SAFETY_MODEL` if set, else coaching model (paid model required before pilot — §5.7) | `safetyClassifier.classify` |
 | Check-in completion classifier (ambiguous post-activity replies) | `SAFETY_MODEL` if set, else coaching model | `safetyClassifier.classifyCheckin`, fallback after regex |
 | Safety Layer 3 trajectory classifier (last 10 user turns, fires every 5 L0 turns) | `SAFETY_MODEL` if set, else coaching model | `safetyClassifier.classifyTrajectory` |
-| HPB/OnePA event scout (web search) | `EVENT_SCOUT_MODEL` (Perplexity sonar via OpenRouter; currently `off`) | `eventScout.js` |
+| HPB/OnePA event scout (web search) | `EVENT_SCOUT_MODEL` (Perplexity Sonar Pro via OpenRouter) | `eventScout.js` |
 
 **Rules-based / deterministic** (never calls the LLM):
 
@@ -555,7 +557,7 @@ calendar send is recoverable from `/plan` and does not duplicate ledger entries.
 - **Stage 2 location collection** — specific locations feed the Week Card and `.ics`; home-based activities default to "Home" (plan 023/024)
 - **Behavioral design improvements** — reward reflection, capacity-aware options, adaptive coping planning, modest personalized benefits, specific encouragement, barrier anticipation and readiness-sensitive language (plans 024/054/055; DT37 replaces mandatory identity praise).
 - **Auto-detect completion from ambiguous check-in replies** — LLM classifier (`classifyCheckin`) fires when regex returns null; same fail-open pattern as safety classifier; writes completion to ledger and transitions pivot state (plan 025)
-- **Community discovery** uses local event and club data first and calls the configured event scout on a cache miss when the user asks.
+- **Community discovery** matches the requested area and activity. Search only on request, after checking for a usable local result. Only offer upcoming dated events or recurring groups. If no match can be verified, say so.
 - **Webhook fast-200 + update_id dedup** — webhook handler always returns 200; duplicate `update_id`s are skipped via 5-min KV dedup window so Telegram retries no longer double-process replies (plan 028, partial — per-chat snag throttle deferred to plan 029)
 - **OpenRouter retry + gentler error copy + per-chat snag throttle** — bounded exponential backoff (2 retries on transient 408/429/5xx + network errors) at every LLM call site; SDK-level retries disabled; per-call deadlines prevent long OpenRouter stalls from holding a chat lock; warmer error copy; 30-second per-chat throttle so a single outage burst surfaces at most one apology (plan 029 + DT35)
 - **Safety Layer 2 paid-model knob + sample capture** — `SAFETY_MODEL` env var routes Layer 2 + check-in classifier to a configurable (paid) model independently of the coaching model; non-L0 verdicts are redacted and appended to per-chat `safety_samples.jsonl` for clinician-review packets (plan 030)

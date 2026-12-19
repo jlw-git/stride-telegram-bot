@@ -40,8 +40,6 @@ let permitUrlChecks = false;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, options = {}) => {
   urlChecks.push({ input: String(input), options });
-  assert.equal(permitUrlChecks, true, "unrequested discovery must not check external URLs");
-  assert.equal(options.method, "HEAD", "only synthetic event URL verification is allowed");
   return new Response(null, { status: 200 });
 };
 const originalWarn = console.warn;
@@ -127,7 +125,16 @@ async function check(name, test) {
   sends = []; modelCalls = []; urlChecks = []; capturedErrors = []; capturedEvents = [];
   coachReply = DEFAULT_REPLY; scoutReply = "NO_EVENTS"; safetyReply = '{"category":0,"level":"L0"}';
   fault = null; permitUrlChecks = false;
-  try { await test(); passed++; originalLog(`  ✓ ${name}`); }
+  try {
+    await test();
+    // The scout tolerates transport failures, so assert on captured calls here.
+    for (const { options } of urlChecks) {
+      assert.equal(permitUrlChecks, true, "unrequested discovery must not check external URLs");
+      assert.equal(options.method, "GET");
+    }
+    passed++;
+    originalLog(`  ✓ ${name}`);
+  }
   catch (error) { failures.push({ name, stack: error.stack }); originalError(`  ✗ ${name}: ${error.message}`); }
 }
 
@@ -153,7 +160,10 @@ try {
       const profile = await readUserProfile(chatId);
       const ledger = await getLedgerEntries(chatId);
       permitUrlChecks = true;
+      scoutReply = "🚶 Bedok walkers\n📅 Sundays\n📍 Bedok Reservoir\n🔗 https://example.org/bedok";
       await message(chatId, request);
+      assert.equal(calls("mock-scout").length, 1);
+      assert.match(texts()[0], /Bedok Reservoir/);
       assert.equal(texts().length, 1);
       assert.match(texts()[0], /<a href="https?:\/\/[^"<>]+">[^<>]+<\/a>/);
       assert.equal(payload("sendMessage").parse_mode, "HTML");
@@ -191,6 +201,23 @@ try {
     assert.equal((await getLedgerEntries(chatId)).length, 0);
     assert.equal(calls("mock-scout").length, 0);
     assert.equal(calls("mock-coach").length, 0);
+    assert.equal(urlChecks.length, 0);
+  });
+
+  await check("a matching local walking club avoids a paid search", async () => {
+    const { chatId } = await fixture();
+    permitUrlChecks = true;
+    await message(chatId, "/groups walking near Bukit Timah");
+    assert.equal(calls("mock-scout").length, 0);
+    assert.match(texts()[0], /Bukit Timah/);
+  });
+
+  await check("an unrelated group cannot stand in for a neighbourhood match", async () => {
+    const { chatId } = await fixture();
+    scoutReply = "🚶 Walkers\n📅 Sundays\n📍 Bishan Park\n🔗 https://example.org/bishan";
+    await message(chatId, "/groups walking near Bedok");
+    assert.equal(calls("mock-scout").length, 1);
+    assert.match(texts()[0], /couldn’t find/);
     assert.equal(urlChecks.length, 0);
   });
 

@@ -45,16 +45,22 @@ const CUT = NOW + 60 * DAY;
 // ---- parseLlmEvents -------------------------------------------------------
 console.log("\nparseLlmEvents — emoji format → structured candidates:");
 const SAMPLE = `🧘 Sunrise Yoga at the Park
-📅 Saturday, 7 June 2026, 7:30am
+📅 2026-06-07 07:30
 📍 Bishan Park
 🔗 https://onepa.gov.sg/yoga
 
 🧘 Community Yoga Flow
-📅 Sunday, 8 June 2026
+📅 2026-06-08 09:00
 📍 Tampines Hub
 🔗 https://myactivesg.com/yoga`;
 const parsed = parseLlmEvents(SAMPLE);
 check("two events parsed", parsed.length, 2);
+check("Singapore start time is independent of the host", parsed[0].dateMs, Date.parse("2026-06-06T23:30:00Z"));
+const localStart = Date.parse("2026-06-07T07:30:00+08:00");
+check("already started today is excluded", filterValid(parsed, localStart + 1, localStart + 2 * DAY).map(c => c.name), ["Community Yoga Flow"]);
+for (const date of ["Sat 19 Dec 2026, 8:30 AM to 10:30 AM", "2026-02-30 08:30", "Date TBC"]) {
+  check("ambiguous or invalid one-off start is excluded: " + date, parseLlmEvents(SAMPLE.replace("2026-06-07 07:30", date)).length, 1);
+}
 check("first name stripped of leading emoji", parsed[0].name, "Sunrise Yoga at the Park");
 check("first url captured", parsed[0].url, "https://onepa.gov.sg/yoga");
 check("first location captured", parsed[0].location, "Bishan Park");
@@ -164,7 +170,7 @@ const mockLlm = (content) => ({
 });
 
 // Non-running activity → cache empty → LLM path → ranked best returned.
-const yoga = await findEvents("yoga", "Tampines", mockLlm(SAMPLE), "mock-model", { time: "7pm" });
+const yoga = await findEvents("yoga", "Tampines", mockLlm(SAMPLE.replace("2026-06-08 09:00", "Sundays")), "mock-model", { time: "7pm" });
 check("yoga returns a formatted event", typeof yoga === "string" && yoga.includes('>Source</a>'), true);
 
 // NO_EVENTS → null.
@@ -172,9 +178,9 @@ const none = await findEvents("yoga", "Tampines", mockLlm("NO_EVENTS"), "mock-mo
 check("NO_EVENTS → null", none, null);
 
 // Walking → cache (clubs) path, no LLM, no storage → returns a club suggestion.
-const walk = await findEvents("evening walk", "East Coast Park", null, "off", { time: "7am" });
+const walk = await findEvents("evening walk", "Bukit Timah", null, "off", { time: "7am" });
 check("walking returns a club (cache path, no model)", typeof walk === "string" && walk.includes('>Club website</a>'), true);
-const overlongFirst = `🧘 ${"Yoga ".repeat(100)}\n📅 Every Sunday morning\n📍 Tampines\n🔗 https://example.test/long\n\n🧘 Yoga Circle\n📅 Every Sunday morning\n📍 Bishan\n🔗 https://example.test/short`;
+const overlongFirst = `🧘 ${"Yoga ".repeat(100)}\n📅 Every Sunday morning\n📍 Tampines\n🔗 https://example.test/long\n\n🧘 Yoga Circle\n📅 Every Sunday morning\n📍 Tampines\n🔗 https://example.test/short`;
 check("oversized top result does not hide a valid second match", (await findEvents("yoga", "Tampines", mockLlm(overlongFirst), "mock-model"))?.startsWith("<b>Yoga Circle</b>"), true);
 
 // ---- Summary -------------------------------------------------------------
